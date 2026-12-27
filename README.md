@@ -1,6 +1,6 @@
 # Quorum
 
-**Consensus-gated autonomy for back-office operations.** AI agents resolve operational tickets (refunds, exchanges, cancellations, address changes) end to end, and a change is committed to the system of record only when independent agents, running on different model providers in isolated sandboxes, converge on the *same state change* and that change passes deterministic business invariants. When they disagree, the field-level disagreement is shown to a human operator.
+**Consensus-gated autonomy for back-office operations.** AI agents resolve operational tickets end to end, in retail (refunds, exchanges, cancellations, address changes) and airline operations (flight changes, cancellations, baggage, compensation, bookings). A change is committed to the system of record only when independent agents, running on different model providers in isolated sandboxes, converge on the *same state change* and that change passes deterministic business invariants. When they disagree, the field-level disagreement is shown to a human operator.
 
 Built for the Zyrelyx Global AI Hackathon (December 2026). Everything runs on free model tiers.
 
@@ -36,6 +36,21 @@ Each ticket is resolved by N=3 resolver agents. Each runs a model from a differe
 
 Operator approval is not a rubber stamp. The approved plan is re-executed against current state, and committed only if it reproduces the exact fingerprint the operator saw.
 
+## One engine, two industries
+
+The engine (intake, forks, resolvers, arbiter, commit, operator replay) knows nothing about any business. A **domain** plugs in its tools, invariants, authentication, context builder and ticket-mode policy ([backend/quorum/domain/base.py](backend/quorum/domain/base.py)). Two domains ship, both on τ²-bench data:
+
+| | Retail | Airline |
+|---|---|---|
+| Entities | users, orders, products | users, reservations, flights (2,800 records) |
+| Actions | cancel, modify, return, exchange, change address | book, cancel, change flights or cabin, add bags, change passengers, issue compensation |
+| Authentication | email, or name + zip | user id, cross-checked against any name in the ticket |
+| Invariants | 5 | 8 |
+
+The airline domain is the harder one, and the reason the invariants exist. Its policy says outright that **the booking API does not check the rules** ("the agent must make sure the rules apply before calling the API"): who may cancel (booked within 24 h, airline-cancelled flight, business cabin, or insured), that basic economy flights cannot be changed, that cabins cannot change after a segment has flown, how many free bags each membership tier gets, which payment mixes a booking may use, and when compensation is allowed and how much. In Quorum those rules are deterministic checks on the complete before/after state of every proposed change ([backend/quorum/domain/airline/invariants.py](backend/quorum/domain/airline/invariants.py)), so a cancellation outside policy or an invented compensation claim is blocked even if every agent agrees to it. Resolvers also receive the policy facts precomputed from the database (whether a booking is within 24 h, which segments have flown, were cancelled or are delayed, each reservation's free-bag allowance) instead of deriving them from dates.
+
+One judgment stays with the agents: whether a cancellation reason is covered by insurance (health or weather). The invariant accepts an insured cancellation; quorum agreement decides it.
+
 ## What is novel here (and what isn't)
 
 Self-consistency voting, multi-agent debate, sandboxed/transactional agent execution and runtime policy checks all exist. The papers and products we reviewed are in [docs/01-research-and-ideation.md](docs/01-research-and-ideation.md). As far as we found, existing work votes on *answers* or checks *individual actions*. Quorum's contribution is the combination:
@@ -51,14 +66,14 @@ Self-consistency voting, multi-agent debate, sandboxed/transactional agent execu
 ticket (untrusted text, Idempotency-Key)
   │
   ├─ Intake agent ─────────── 1 LLM call: identity + requests + manipulation flag
-  ├─ Authenticate ─────────── deterministic: email, or name+zip → exactly one customer
+  ├─ Authenticate ─────────── deterministic, per domain → exactly one customer
   ├─ Precedent recall ─────── BM25 over past operator decisions (advisory)
   │
   ├─ Resolver A (provider 1) ┐  each: compact context → plan (JSON tool calls)
   ├─ Resolver B (provider 2) ├→ executed all-or-nothing in its own fork
   ├─ Resolver C (provider 3) ┘  tool rejection → rollback → revise (≤4 turns)
   │
-  ├─ Arbiter (deterministic) ─ fingerprint clusters · quorum · invariants · risk tier
+  ├─ Arbiter (deterministic) ─ fingerprint clusters · quorum · domain invariants · risk tier
   │
   └─ commit (serializable OCC, exactly-once)  |  needs_review → operator
                                                  approve (fingerprint-checked replay)
@@ -68,8 +83,9 @@ ticket (untrusted text, Idempotency-Key)
 | Layer | Implementation |
 |---|---|
 | Forks and diffs | [backend/quorum/store.py](backend/quorum/store.py): lazy copy-on-write `Fork` with read-set versions, `diff()` → canonical `EntityChange`s, `fingerprint()` |
-| Tools | [backend/quorum/domain/retail/tools.py](backend/quorum/domain/retail/tools.py): typed registry (READ/WRITE), argument validation, every call bound to the authenticated customer (`ScopeError`) |
-| Invariants | [backend/quorum/domain/retail/invariants.py](backend/quorum/domain/retail/invariants.py) |
+| Domain contract | [backend/quorum/domain/base.py](backend/quorum/domain/base.py), [toolkit.py](backend/quorum/domain/toolkit.py): typed tool registry (READ/WRITE) with nested argument validation |
+| Tools | [retail/tools.py](backend/quorum/domain/retail/tools.py), [airline/tools.py](backend/quorum/domain/airline/tools.py): every call bound to the authenticated customer (`ScopeError`); bookings create entities inside the fork |
+| Invariants | [retail/invariants.py](backend/quorum/domain/retail/invariants.py), [airline/invariants.py](backend/quorum/domain/airline/invariants.py) |
 | Agents | [backend/quorum/agents.py](backend/quorum/agents.py): intake and plan-and-execute resolver, structured JSON outputs validated with pydantic plus one repair round |
 | Arbiter | [backend/quorum/arbiter.py](backend/quorum/arbiter.py) |
 | Orchestration | [backend/quorum/orchestrator.py](backend/quorum/orchestrator.py): worker pool, parallel resolvers, provider failover, stale-commit retry, crash recovery, operator decisions, event bus |
@@ -86,7 +102,7 @@ ticket (untrusted text, Idempotency-Key)
 ### Reliability and security
 
 - **Crash safety.** Nothing is committed before the arbiter decides. Interrupted tickets are re-queued on startup. Commits are exactly-once per ticket.
-- **Concurrency.** Two tickets touching the same order cannot both commit against stale reads. The loser gets `StaleStateError` and is re-resolved on fresh state.
+- **Concurrency.** Two tickets touching the same order cannot both commit against stale reads. The loser gets `StaleStateError` and is re-resolved on fresh state. A new booking is an insert at version 0, so two identical bookings staged at once cannot both commit, and a flight whose status changed after the invariants read it makes the commit stale.
 - **Provider failure.** Rate limits and timeouts trigger backoff. Exhausted daily quotas park the provider, and a resolver fails over to another one. If no provider is available, the ticket waits (`waiting_quota`) instead of failing.
 - **Prompt injection.** Ticket text is delimited as data, and heuristic patterns plus the intake agent flag manipulation. A flagged ticket can never auto-commit, and scoped tools make cross-customer actions impossible regardless of the prompt.
 - **Least privilege.** Read tools are allowed only during lookups and write tools only inside plans. Unknown tools and malformed arguments are rejected before execution.
@@ -94,7 +110,10 @@ ticket (untrusted text, Idempotency-Key)
 
 ## Evaluation
 
-**Benchmark.** τ²-bench retail (Sierra Research, MIT licence) in *ticket mode*. Each task's customer information and request are sent verbatim as an asynchronous ticket, with no conversation. Tasks whose instructions are conditional on dialogue ("if the agent asks…") are excluded by a documented regex. That leaves 58 of 114 tasks (36 train / 22 test). Ground truth is the task's expected write actions replayed through our own tools, and a resolution is correct iff its fingerprint equals the ground-truth fingerprint.
+**Benchmark.** τ²-bench (Sierra Research, MIT licence) in *ticket mode*. Each task's customer information and request are sent verbatim as an asynchronous ticket, with no conversation. Tasks whose outcome depends on dialogue ("if the agent asks…") are excluded by a documented regex ([backend/quorum/benchmark.py](backend/quorum/benchmark.py)) before any model runs. Ground truth is the task's expected write actions replayed through our own tools, and a resolution is correct iff its fingerprint equals the ground-truth fingerprint.
+
+- **Retail:** 58 of 114 tasks remain (36 train / 22 test).
+- **Airline:** airline tasks keep essential facts (which card, which flight) in their instructions, so the ticket includes them, and every task with a conditional in them is excluded. 12 of 50 tasks remain (6 train / 6 test); half of them expect a refusal (no change), which tests whether a false or out-of-policy request gets through.
 
 **Metrics** (single-agent baselines and Quorum are scored on the *same* resolver runs):
 
@@ -103,7 +122,7 @@ ticket (untrusted text, Idempotency-Key)
 - authentication accuracy;
 - LLM calls, tokens and latency per ticket.
 
-**Results: held-out run 1** (22 test-split tasks; raw records in [backend/eval/results/](backend/eval/results/)):
+**Retail results: held-out run 1** (22 test-split tasks; raw records in [backend/eval/results/](backend/eval/results/)):
 
 | Policy | Correct | Harmful (wrong change committed) | Deferred to a human | Precision when autonomous |
 |---|---|---|---|---|
@@ -120,9 +139,13 @@ What this shows, and what it doesn't:
 - Nemotron was unavailable on 18% of tasks (free daily quota). Unavailable agents abstain.
 - Fixes made after this run (JSON-mode recovery, explicit payment default, partial fulfilment) were derived from failure analysis and checked on practice tasks only. A second held-out run is needed to measure them, so these numbers do not include them.
 
-**Tests** (`pytest`, 19 tests, no API keys needed):
+**Airline results:** no held-out airline run has been completed yet, so no airline numbers are reported. The airline domain is verified by tests (below) and by live tickets.
 
-- every one of the 114 τ²-bench ground-truth trajectories replays through our tools and passes all invariants (no false positives);
+**Tests** (`pytest`, 35 tests, no API keys needed):
+
+- every one of the 164 τ²-bench ground-truth trajectories (114 retail, 50 airline) replays through our tools and passes all invariants (no false positives);
+- airline policy violations that the booking API itself accepts are blocked: cancellation outside the rules, invented compensation, basic economy flight changes, removed or unpaid bags;
+- airline authentication (user id plus name cross-check), customer scoping, and a new booking that commits once, takes seats and makes a concurrent duplicate stale;
 - fork isolation and diff canonicalization;
 - OCC conflicts and idempotent commits;
 - quorum outcomes (unanimous, majority with dissent, three-way split), risk tier and injection blocking;
@@ -184,25 +207,27 @@ See [backend/.env.example](backend/.env.example). The main ones are:
 cd backend
 python -m eval.run_eval --split train --limit 10   # quick check
 python -m eval.run_eval --split test               # held-out tasks; resumable
+python -m eval.run_eval --domain airline --split test
 ```
 
 ## API
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/health`, `/api/config` | providers, policy |
-| POST | `/api/tickets` | submit `{text}`; optional `Idempotency-Key` header |
+| GET | `/api/health`, `/api/domains`, `/api/config?domain=` | providers, domains, policy |
+| POST | `/api/tickets` | submit `{text, domain}` (`retail` or `airline`); optional `Idempotency-Key` header |
 | GET | `/api/tickets`, `/api/tickets/{id}` | inbox, full ticket with runs, decision and commit |
 | GET | `/api/tickets/{id}/events` | Server-Sent Events trace (replays history, then live) |
 | POST | `/api/tickets/{id}/decision` | operator: approve fingerprint / reject / override (requires `x-operator-token`) |
 | POST | `/api/tickets/{id}/rerun` | operator: re-resolve |
 | POST | `/api/auth/login` | exchange the access code for an operator token |
-| GET | `/api/entities/{kind}/{id}` | committed state plus commit history |
+| GET | `/api/entities/{kind}/{id}?domain=` | committed state plus commit history |
 | GET | `/api/stats`, `/api/samples`, `/api/precedents`, `/api/eval` | dashboard data |
 
 ## Limitations
 
-- The domain is τ²-bench's simulated retail store, not a live commerce backend. The tool and invariant layers are the integration points for a real system.
+- Both domains are τ²-bench's simulated store and airline, not live backends. The tool and invariant layers are the integration points for a real system.
+- The airline ticket-mode subset is small (12 tasks), because most airline tasks depend on conversation.
 - Ticket mode drops the conversational half of τ²-bench. Tickets needing clarification are expected to escalate, not to be answered.
 - Agreement across providers reduces but does not remove correlated errors; the invariants are the second line of defence. Free-tier models are weaker than frontier models, and rate limits make full evaluation runs slow.
 - The precedent memory is lexical (BM25), not semantic.
@@ -210,9 +235,9 @@ python -m eval.run_eval --split test               # held-out tasks; resumable
 ## Credits and third-party disclosure
 
 - **[τ²-bench](https://github.com/sierra-research/tau2-bench)** (Sierra Research, MIT licence):
-  - the retail database, tasks, policy and train/test split in [data/retail/](data/retail/), with the licence included;
-  - our retail tools re-implement its retail semantics, with one deliberate fix to the per-variant price lookup in item modification;
-  - the resolver's condensed ticket-mode policy is a rewrite of its `policy.md`.
+  - the retail and airline databases, tasks, policies and train/test splits in [data/retail/](data/retail/) and [data/airline/](data/airline/), with the licence included;
+  - our tools re-implement its retail and airline semantics. Deliberate differences: retail item modification prices each item from its own variant; airline cancellation refuses an already-cancelled reservation; one-stop search zero-pads the next-day date;
+  - the resolvers' condensed ticket-mode policies are rewrites of its `policy.md` files.
 - **Models,** used through free tiers: Groq (OpenAI gpt-oss-120b, Alibaba Qwen 3.8 27B), OpenRouter (NVIDIA Nemotron 3.5 Super), optionally Google Gemini.
 - **Starter template:** the frontend was scaffolded with Vercel's official `create-next-app`. Only its configuration files remain; all pages and components were written for this project.
 - **Libraries** (open source):
