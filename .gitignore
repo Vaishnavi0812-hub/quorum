@@ -12,3 +12,8 @@ out/
 .pytest_cache/
 *.egg-info/
 *.log
+
+# Personal notes (never pushed)
+private/
+# Local benchmark output (results are committed deliberately)
+backend/eval/results/*.log
