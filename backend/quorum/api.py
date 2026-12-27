@@ -157,7 +157,8 @@ class DecisionIn(BaseModel):
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "providers": state.pool.configured, "domains": sorted(state.engines)}
+    return {"ok": True, "providers": state.pool.configured, "domains": sorted(state.engines),
+            "build": os.environ.get("RENDER_GIT_COMMIT", "local")[:7]}
 
 
 @app.get("/api/domains")
