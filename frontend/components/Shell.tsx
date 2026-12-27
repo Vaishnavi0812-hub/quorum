@@ -11,7 +11,6 @@ const NAV = [
   { href: "/console/", label: "Console" },
   { href: "/state/", label: "State" },
   { href: "/evaluation/", label: "Evaluation" },
-  { href: "/architecture/", label: "Architecture" },
 ];
 
 export function Logo({ size = 22 }: { size?: number }) {
