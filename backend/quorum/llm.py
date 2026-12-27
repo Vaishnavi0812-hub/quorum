@@ -208,6 +208,8 @@ class LLMPool:
             raise err
         if resp.status_code in (401, 403):
             raise QuotaExhausted(f"{cfg.name}: authentication failed ({resp.status_code}); check the API key")
+        if resp.status_code == 402:
+            raise QuotaExhausted(f"{cfg.name}: plan or billing not active (402): {resp.text[:200]}")
         if resp.status_code == 400 and cfg.json_mode and "response_format" in resp.text:
             cfg.json_mode = False  # provider/model rejects JSON mode: fall back to prompt-only JSON
             raise TransientError(f"{cfg.name}: JSON mode unsupported, retrying without it")
