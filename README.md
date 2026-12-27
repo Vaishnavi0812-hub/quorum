@@ -20,7 +20,7 @@ What's missing is a **selective-autonomy** mechanism. The system should commit b
 
 > Compare agents by the **effect** they would have on the world, not by what they say.
 
-Each ticket is resolved by N=3 resolver agents. Each runs on a different provider (Mistral, Gemini, Groq/OpenRouter), in its own copy-on-write fork of the database. Each fork produces a **canonical state diff**. Diffs are fingerprinted (SHA-256 of sorted, normalized JSON), so two agents that took different routes to the same end state agree. A deterministic **arbiter** then:
+Each ticket is resolved by N=3 resolver agents. Each runs a model from a different vendor (by default OpenAI gpt-oss-120b and Alibaba Qwen 3.8 27B on Groq's free tier, and NVIDIA Nemotron 3.5 on OpenRouter's free tier), in its own copy-on-write fork of the database. Each fork produces a **canonical state diff**. Diffs are fingerprinted (SHA-256 of sorted, normalized JSON), so two agents that took different routes to the same end state agree. A deterministic **arbiter** then:
 
 1. Clusters the forks by fingerprint and applies the quorum rule (k-of-n, majority or unanimous).
 2. Runs **net-effect invariants** on the winning diff:
@@ -103,7 +103,22 @@ ticket (untrusted text, Idempotency-Key)
 - authentication accuracy;
 - LLM calls, tokens and latency per ticket.
 
-**Results.** *Not yet run.* The harness needs free API keys (see Setup). Results appear on the deployed `/evaluation` page and in `backend/eval/results/` once measured. We do not publish numbers we have not measured.
+**Results: held-out run 1** (22 test-split tasks; raw records in [backend/eval/results/](backend/eval/results/)):
+
+| Policy | Correct | Harmful (wrong change committed) | Deferred to a human | Precision when autonomous |
+|---|---|---|---|---|
+| gpt-oss-120b alone | 64% | 4.5% | 32% | 93% |
+| Qwen 3.8 27B alone | 41% | 0% | 59% | 100% |
+| Nemotron 3.5 alone | 41% | 18% | 41% | 69% |
+| **Quorum, 2 of 3 + invariants** | **64%** | **4.5%** | **32%** | **93%** |
+| Quorum, all responding agents (at least 2) | 45% | 4.5% | 50% | 91% |
+
+What this shows, and what it doesn't:
+- Quorum matched the best single agent and contained the weakest one: Nemotron alone committed 4 wrong changes, and Quorum outvoted 3 of them. The fourth is task 74, below. On this run it did **not** beat the best single model, which you cannot pick in advance.
+- The one harmful commit (task 74) is an under-specified ticket. Two agents refunded a price difference to the order's original payment method, but the customer's choice of a different card exists only in the benchmark's hidden conversation. On the practice split, the original method is the expected choice in 34 of 34 such cases.
+- Authentication failed on 2 tasks (91% accuracy) where the ticket gives only a username and a stale zip code. Nothing was changed for them.
+- Nemotron was unavailable on 18% of tasks (free daily quota). Unavailable agents abstain.
+- Fixes made after this run (JSON-mode recovery, explicit payment default, partial fulfilment) were derived from failure analysis and checked on practice tasks only. A second held-out run is needed to measure them, so these numbers do not include them.
 
 **Tests** (`pytest`, 19 tests, no API keys needed):
 
@@ -159,7 +174,7 @@ Free Render instances sleep after inactivity, so the first request takes up to a
 
 See [backend/.env.example](backend/.env.example). The main ones are:
 
-- `MISTRAL_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`;
+- `GROQ_API_KEY` (gpt-oss and Qwen), `OPENROUTER_API_KEY` (Nemotron); optional `GEMINI_API_KEY` as a fallback. Mistral's API now requires pay-as-you-go billing, so leave `MISTRAL_API_KEY` empty for a zero-cost setup;
 - `DATABASE_URL`, `OPERATOR_ACCESS_CODE`, `QUORUM_SECRET`;
 - policy: `QUORUM_N`, `QUORUM_K`, `QUORUM_MODE`, `QUORUM_AUTO_COMMIT_LIMIT`.
 
@@ -195,6 +210,6 @@ python -m eval.run_eval --split test               # held-out tasks; resumable
 ## Credits
 
 - [τ²-bench](https://github.com/sierra-research/tau2-bench) (Sierra Research, MIT): retail database, tasks, policy and split in [data/retail/](data/retail/) (licence included). Our tools re-implement its retail semantics, with one deliberate fix to the per-variant price lookup in item modification.
-- Models are used through the providers' free tiers: Mistral, Google Gemini, Groq, OpenRouter.
+- Models are used through the providers' free tiers: Groq (OpenAI gpt-oss-120b, Alibaba Qwen 3.8), OpenRouter (NVIDIA Nemotron 3.5), optionally Google Gemini.
 - FastAPI, SQLAlchemy, httpx, pydantic, Next.js, React, Tailwind CSS, Motion (all open source).
 - All application code, agent and orchestration logic, prompts and UI were written during the hackathon submission window.
