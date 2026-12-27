@@ -70,15 +70,21 @@ class ProviderConfig:
     rpm: int
     json_mode: bool = True
     extra_headers: dict[str, str] = field(default_factory=dict)
+    # Output budget. Reasoning models spend hidden "thinking" tokens from it, so providers without a
+    # per-minute token cap get a large one; Groq's free tier counts max_tokens against 8k tokens/minute.
+    min_output_tokens: int = 0
 
 
 # Free tiers with no card required (verify the current limits in each console).
 PROVIDER_DEFAULTS = {
     "mistral": ("https://api.mistral.ai/v1", "mistral-medium-latest", 50),
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-flash-lite-latest", 12),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash", 10),
     "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", 25),
-    "openrouter": ("https://openrouter.ai/api/v1", "openrouter/free", 15),
+    "openrouter": ("https://openrouter.ai/api/v1", "nvidia/nemotron-3.5-super-vl:free", 15),
 }
+
+
+OUTPUT_BUDGET = {"gemini": 8192, "openrouter": 8192, "mistral": 4096}
 
 
 def providers_from_env() -> list[ProviderConfig]:
@@ -96,6 +102,7 @@ def providers_from_env() -> list[ProviderConfig]:
             model=os.environ.get(f"{name.upper()}_MODEL", model), api_key=key,
             rpm=int(os.environ.get(f"{name.upper()}_RPM", rpm)),
             extra_headers={"HTTP-Referer": "https://github.com/quorum", "X-Title": "Quorum"} if name == "openrouter" else {},
+            min_output_tokens=int(os.environ.get(f"{name.upper()}_MIN_OUTPUT_TOKENS", OUTPUT_BUDGET.get(name, 0))),
         ))
     return out
 
@@ -151,7 +158,7 @@ def extract_json(text: str) -> Any:
 class LLMPool:
     """All configured providers, with pacing, retries and failover."""
 
-    def __init__(self, configs: list[ProviderConfig], timeout_s: float = 60.0, max_retries: int = 3):
+    def __init__(self, configs: list[ProviderConfig], timeout_s: float = 120.0, max_retries: int = 3):
         self.states = {c.name: ProviderState(c) for c in configs}
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=10.0))
         self.max_retries = max_retries
@@ -185,7 +192,8 @@ class LLMPool:
 
     async def _post(self, st: ProviderState, messages: list[dict], max_tokens: int, temperature: float) -> tuple[str, Usage]:
         cfg = st.config
-        body: dict[str, Any] = {"model": cfg.model, "messages": messages, "max_tokens": max_tokens,
+        body: dict[str, Any] = {"model": cfg.model, "messages": messages,
+                                "max_tokens": max(max_tokens, cfg.min_output_tokens),
                                 "temperature": temperature}
         if cfg.json_mode:
             body["response_format"] = {"type": "json_object"}

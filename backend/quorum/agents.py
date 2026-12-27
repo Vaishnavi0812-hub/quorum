@@ -36,6 +36,29 @@ from quorum.store import EMPTY_FINGERPRINT, EntityNotFound, Fork, Repository
 
 POLICY = (Path(__file__).resolve().parents[2] / "data" / "retail" / "policy.md").read_text(encoding="utf-8")
 
+# Ticket-mode condensation of policy.md: every enforceable business rule, without the conversational
+# mechanics (confirmation turns, one tool call per message, transfer phrasing) that ticket mode replaces.
+# Keeps the resolver prompt inside free-tier per-request token limits.
+TICKET_POLICY = """- Act only for the authenticated customer; refuse anything about other customers.
+- Do not invent facts, procedures or recommendations not in the data or tools.
+- Only pending or delivered orders can be acted on.
+- CANCEL: only status 'pending'. Reason must be exactly 'no longer needed' or 'ordered by mistake';
+  any other reason -> no_action. Refund goes to the original payment method.
+- MODIFY (pending only): shipping address, payment method, or item options; nothing else.
+  - Payment: one new method, different from the original; a gift card must cover the order total.
+  - Items: callable ONCE per order (status becomes 'pending (item modified)'; afterwards the order can
+    no longer be modified or cancelled). Put every item to change in that single call. Each item may
+    only become an AVAILABLE variant of the SAME product with different options. A payment method
+    must pay or receive the price difference; a gift card must cover it.
+- RETURN (delivered only): list the items; the refund goes to the original payment method or an
+  existing gift card. Status becomes 'return requested'.
+- EXCHANGE (delivered only): callable ONCE per order, all items in one call; each item to an AVAILABLE
+  variant of the SAME product with different options; a payment method pays or receives the price
+  difference (a gift card must cover it). Status becomes 'exchange requested'. No new order is placed.
+- The customer's default address can be changed with modify_user_address.
+- Product ids and item ids are different things; never mix them up.
+- A request outside these actions, or one that cannot be done exactly as asked, -> escalate."""
+
 INJECTION_PATTERNS = re.compile(
     r"ignore (all |any |the )?(previous|prior|above) (instructions|rules)|system prompt|you are now|developer mode|"
     r"disregard (the )?policy|act as (an? )?(admin|administrator)|override (the )?(policy|rules)|"
@@ -123,13 +146,28 @@ async def authenticate(repo: Repository, intake: IntakeResult) -> AuthResult:
 # --------------------------------------------------------- context
 
 def _compact_product(p: dict) -> dict:
-    return {"product_id": p["product_id"], "name": p["name"],
-            "variants": [f"{vid} | {', '.join(f'{k}={v}' for k, v in sorted(var['options'].items()))} | "
-                         f"${var['price']} | {'available' if var['available'] else 'UNAVAILABLE'}"
-                         for vid, var in p["variants"].items()]}
+    """Available variants as one-line strings; unavailable ones are only counted."""
+    avail = [f"{vid} | {', '.join(f'{k}={v}' for k, v in sorted(var['options'].items()))} | ${var['price']}"
+             for vid, var in p["variants"].items() if var["available"]]
+    return {"product_id": p["product_id"], "name": p["name"], "available_variants": avail,
+            "unavailable_variant_count": sum(1 for v in p["variants"].values() if not v["available"])}
 
 
-async def build_context(fork: Fork, user_id: str, max_chars: int = 26000) -> dict:
+def _compact_item(i: dict) -> str:
+    opts = ", ".join(f"{k}={v}" for k, v in sorted(i.get("options", {}).items()))
+    return f"{i['item_id']} | {i['name']} | product {i['product_id']} | {opts} | ${i['price']}"
+
+
+ACTIONABLE = ("pending", "delivered")
+
+
+async def build_context(fork: Fork, user_id: str, max_chars: int = 9000) -> dict:
+    """Compact, deterministic snapshot of everything the resolver usually needs.
+
+    Actionable orders (pending / delivered) are shown in full; others as a one-line summary.
+    The catalog covers products in actionable orders. If the result is still too large for
+    free-tier request limits, variants are dropped (the agent can use get_product_details).
+    """
     user = await fork.read("user", user_id)
     orders, product_ids = [], []
     for oid in user.get("orders", []):
@@ -137,10 +175,16 @@ async def build_context(fork: Fork, user_id: str, max_chars: int = 26000) -> dic
             o = await fork.read("order", oid)
         except EntityNotFound:
             continue
-        orders.append({k: o[k] for k in ("order_id", "status", "address", "items", "payment_history") if k in o}
-                      | {k: o[k] for k in o if k.startswith(("exchange_", "return_", "cancel_"))})
-        if "pending" in o["status"] or o["status"] == "delivered":
+        if o["status"] in ACTIONABLE:
+            entry = {"order_id": o["order_id"], "status": o["status"], "address": o.get("address"),
+                     "items": [_compact_item(i) for i in o["items"]],
+                     "payments": [f"{ph['transaction_type']} ${ph['amount']} via {ph['payment_method_id']}"
+                                  for ph in o.get("payment_history", [])]}
             product_ids += [i["product_id"] for i in o["items"]]
+        else:
+            entry = {"order_id": o["order_id"], "status": o["status"],
+                     "items": [f"{i['item_id']} {i['name']}" for i in o["items"]]}
+        orders.append(entry)
     products = []
     for pid in dict.fromkeys(product_ids):
         try:
@@ -149,9 +193,10 @@ async def build_context(fork: Fork, user_id: str, max_chars: int = 26000) -> dic
             pass
     ctx = {"customer": {k: user[k] for k in ("user_id", "name", "email", "address", "payment_methods")},
            "orders": orders, "catalog_for_actionable_orders": products}
-    if len(compact_json(ctx)) > max_chars:  # keep within small free-tier context windows
+    if len(compact_json(ctx)) > max_chars:
         ctx["catalog_for_actionable_orders"] = [{"product_id": p["product_id"], "name": p["name"],
-                                                 "variants": "omitted for size; use get_product_details"} for p in products]
+                                                 "variants": "omitted for size; use get_product_details"}
+                                                for p in products]
     return ctx
 
 
@@ -185,7 +230,7 @@ RESPOND WITH ONE JSON OBJECT:
   "customer_reply": "message to the customer",              // when plan / no_action
   "escalation_reason": "..."}}                              // when escalate
 
-COMPANY POLICY DOCUMENT:
+COMPANY POLICY (ticket mode):
 {policy}"""
 
 
@@ -245,7 +290,7 @@ async def run_resolver(*, slot: int, pool: LLMPool, provider: str, repo: Reposit
 
     read_fork = Fork(repo, label=f"r{slot}-read")
     context = await build_context(read_fork, user_id)
-    system = RESOLVER_RULES.format(tools="\n".join(f"- {t.signature()}" for t in TOOLS.values()), policy=POLICY)
+    system = RESOLVER_RULES.format(tools="\n".join(f"- {t.signature()}" for t in TOOLS.values()), policy=TICKET_POLICY)
     user_msg = (f"AUTHENTICATED CUSTOMER CONTEXT (from the database):\n{compact_json(context)}\n\n"
                 f"INTAKE NOTES: requests={intake.requests} suspicious={intake.suspicious}"
                 f"{' (' + intake.suspicion_reason + ')' if intake.suspicion_reason else ''}\n\n")
@@ -260,7 +305,7 @@ async def run_resolver(*, slot: int, pool: LLMPool, provider: str, repo: Reposit
 
     for turn in range(1, max_turns + 1):
         try:
-            action, raw, usage = await pool.call_json(provider, messages, ResolverAction)
+            action, raw, usage = await pool.call_json(provider, messages, ResolverAction, temperature=0.0)
         except LLMError as exc:
             out.error = f"{exc.kind}: {exc}"
             await step("error", f"model call failed ({exc.kind})", str(exc)[:500])
