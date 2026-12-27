@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Shell } from "@/components/Shell";
-import { ago, api } from "@/lib/api";
+import { ago, api, DOMAINS, DomainInfo, useDomain, usePoll } from "@/lib/api";
 
 type Entity = {
   kind: string; id: string; version: number; doc: Record<string, unknown>;
@@ -11,31 +11,44 @@ type Entity = {
 };
 
 export default function StatePage() {
-  const [kind, setKind] = useState("order");
+  const [domain, setDomain] = useDomain();
+  const { data: domains } = usePoll<DomainInfo[]>("/api/domains", 3_600_000);
+  const info = domains?.find((d) => d.name === domain);
+  const kinds = info?.kinds ?? [];
+  const [kind, setKind] = useState("");
   const [id, setId] = useState("");
   const [entity, setEntity] = useState<Entity | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const load = async (k: string, i: string) => {
+  const load = async (d: string, k: string, i: string) => {
     setErr(null); setEntity(null);
-    try { setEntity(await api<Entity>(`/api/entities/${k}/${encodeURIComponent(i.trim())}`)); }
+    try { setEntity(await api<Entity>(`/api/entities/${k}/${encodeURIComponent(i.trim())}?domain=${d}`)); }
     catch (e) { setErr((e as Error).message); }
   };
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    const k = q.get("kind"), i = q.get("id");
-    if (k && i) { setKind(k); setId(i); load(k, i); }
+    const d = q.get("d") ?? "retail", k = q.get("kind"), i = q.get("id");
+    if (k && i) { setDomain(d); setKind(k); setId(i); load(d, k, i); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => {  // keep the kind valid for the selected domain
+    if (kinds.length && !kinds.includes(kind)) setKind(kinds[1] ?? kinds[0]);
+  }, [kinds, kind]);
 
   return (
     <Shell>
       <h1 className="text-2xl font-semibold tracking-tight">Committed state</h1>
       <p className="text-sm text-muted mt-1">The system of record. Entities change only through validated commits; every version bump links to the ticket that caused it.</p>
-      <form className="mt-5 flex gap-2" onSubmit={(e) => { e.preventDefault(); load(kind, id); }}>
-        <select value={kind} onChange={(e) => setKind(e.target.value)} className="bg-panel-2 border border-line rounded-lg px-3 py-2 text-sm">
-          <option value="order">order</option><option value="user">user</option><option value="product">product</option>
+      <form className="mt-5 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); load(domain, kind, id); }}>
+        <select value={domain} onChange={(e) => { setDomain(e.target.value); setEntity(null); setErr(null); }}
+          aria-label="Domain" className="bg-panel-2 border border-line rounded-lg px-3 py-2 text-sm">
+          {DOMAINS.map((d) => <option key={d.name} value={d.name}>{d.title}</option>)}
         </select>
-        <input value={id} onChange={(e) => setId(e.target.value)} placeholder={kind === "order" ? "#W2611340" : kind === "user" ? "james_li_5688" : "9523456873"}
+        <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Entity kind"
+          className="bg-panel-2 border border-line rounded-lg px-3 py-2 text-sm">
+          {kinds.map((k) => <option key={k} value={k}>{k}</option>)}
+        </select>
+        <input value={id} onChange={(e) => setId(e.target.value)} placeholder={info?.examples[kind] ?? "id"}
           className="flex-1 bg-panel-2 border border-line rounded-lg px-3 py-2 text-sm mono outline-none focus:border-agent" />
         <button className="btn-shine rounded-lg px-4 text-sm font-medium">Inspect</button>
       </form>
@@ -51,7 +64,7 @@ export default function StatePage() {
             <div className="text-xs uppercase tracking-[0.14em] text-faint mb-2">Commit history</div>
             {!entity.commits.length && <div className="text-sm text-muted">Unchanged since seeding (v1).</div>}
             {entity.commits.map((c) => (
-              <Link key={c.id} href={`/console/?id=${c.ticket_id}`} className="block rounded-lg px-2 py-2 hover:bg-panel-2">
+              <Link key={c.id} href={`/console/?d=${domain}&id=${c.ticket_id}`} className="block rounded-lg px-2 py-2 hover:bg-panel-2">
                 <div className="text-sm">v{c.version} <span className="text-muted">by {c.actor}</span></div>
                 <div className="text-xs text-faint mono">{c.ticket_id} · {ago(c.committed_at)}</div>
               </Link>

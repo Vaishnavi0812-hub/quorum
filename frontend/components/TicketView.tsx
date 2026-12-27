@@ -168,13 +168,13 @@ function Wires({ lanes, winner, decided }: { lanes: Lane[]; winner: string | nul
   );
 }
 
-function DiffTable({ diff }: { diff: EntityDiff[] }) {
+function DiffTable({ diff, domain = "retail" }: { diff: EntityDiff[]; domain?: string }) {
   if (!diff.length) return <div className="text-sm text-muted">No state change.</div>;
   return (
     <div className="space-y-3">
       {diff.map((d) => (
         <div key={`${d.kind}:${d.id}`}>
-          <Link href={`/state/?kind=${d.kind}&id=${encodeURIComponent(d.id)}`} className="text-xs mono text-agent hover:underline">
+          <Link href={`/state/?d=${domain}&kind=${d.kind}&id=${encodeURIComponent(d.id)}`} className="text-xs mono text-agent hover:underline">
             {d.kind} {d.id}
           </Link>
           <div className="mt-1 rounded-lg border border-line overflow-hidden">
@@ -358,7 +358,7 @@ export function TicketView({ id }: { id: string }) {
             </div>
             {shown && (
               <>
-                <DiffTable diff={shown.diff} />
+                <DiffTable diff={shown.diff} domain={ticket?.domain} />
                 {shown.plan.length > 0 && (
                   <div className="mt-4">
                     <div className="text-xs text-faint mb-1">Plan that produced it (executed in the sandbox fork)</div>

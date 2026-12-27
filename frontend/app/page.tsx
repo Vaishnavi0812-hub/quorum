@@ -20,7 +20,8 @@ export default function Home() {
               Let AI agents act on your business, <span className="text-gradient">only when they independently agree on what should change.</span>
             </h1>
             <p className="mt-6 text-lg text-muted max-w-2xl">
-              Quorum resolves operational tickets end to end: refunds, exchanges, cancellations, address changes.
+              Quorum resolves operational tickets end to end, in retail (refunds, exchanges, cancellations) and airline
+              operations (flight changes, cancellations, baggage, compensation).
               Every ticket runs in parallel sandboxed universes. The change is committed only when independent agents
               converge on the same state change. When they don&apos;t, that disagreement is precisely where a human is needed.
             </p>
@@ -36,7 +37,7 @@ export default function Home() {
       </section>
 
       <footer className="mt-10 pb-6 text-xs text-faint">
-        Retail data and tasks from τ²-bench (Sierra Research, MIT licence).
+        Retail and airline data and tasks from τ²-bench (Sierra Research, MIT licence).
       </footer>
     </Shell>
   );

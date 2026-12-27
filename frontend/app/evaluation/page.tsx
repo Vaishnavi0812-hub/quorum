@@ -34,7 +34,7 @@ export default function EvaluationPage() {
     <Shell>
       <h1 className="text-2xl font-semibold tracking-tight">Evaluation</h1>
       <p className="text-sm text-muted mt-1 max-w-3xl">
-        τ²-bench retail (Sierra Research), in ticket mode: each task&apos;s own customer text is sent as an asynchronous ticket.
+        τ²-bench retail and airline (Sierra Research), in ticket mode: each task&apos;s own customer text is sent as an asynchronous ticket.
         A resolution is <span className="text-commit">correct</span> if its state change is identical to the benchmark&apos;s ground truth,
         and <span className="text-danger">harmful</span> if it commits a different change.
         <span className="text-muted"> Deferred</span> tickets go to a human. Single-agent baselines and Quorum are scored on the <em>same</em> runs.
@@ -49,7 +49,7 @@ export default function EvaluationPage() {
         <div key={s.name} className="panel mt-6 overflow-hidden">
           <div className="p-4 border-b border-line flex flex-wrap items-center gap-x-6 gap-y-1 text-sm">
             <span className="font-medium">{s.name}</span>
-            <span className="text-muted">{s.tasks} tasks · {s.split} split</span>
+            <span className="text-muted">{s.domain ?? "retail"} · {s.tasks} tasks · {s.split} split</span>
             <span className="text-muted">models: {Object.entries(s.models).map(([p, m]) => `${p}=${m}`).join(", ")}</span>
             <span className="text-muted">auth accuracy {pct(s.auth_accuracy)}</span>
             <span className="text-muted">{s.avg_llm_calls_per_ticket.toFixed(1)} calls · {Math.round(s.avg_tokens_per_ticket).toLocaleString()} tokens · {s.avg_latency_s.toFixed(0)}s per ticket</span>

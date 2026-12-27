@@ -1,6 +1,6 @@
 export type Rates = { correct: number; harmful: number; deferred: number; n: number; precision_when_autonomous?: number | null; unavailable?: number };
 export type EvalSummary = {
-  name: string; split: string; providers: string[]; models: Record<string, string>; tasks: number;
+  name: string; domain?: string; split: string; providers: string[]; models: Record<string, string>; tasks: number;
   auth_accuracy: number; avg_llm_calls_per_ticket: number; avg_tokens_per_ticket: number; avg_latency_s: number;
   generated_at: number;
   [key: string]: unknown;

@@ -1,10 +1,11 @@
 "use client";
 
 import clsx from "clsx";
+import { motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { Shell } from "@/components/Shell";
 import { TicketView } from "@/components/TicketView";
-import { ago, api, STATUS, TicketRow, usePoll } from "@/lib/api";
+import { ago, api, DOMAINS, STATUS, TicketRow, useDomain, usePoll } from "@/lib/api";
 
 type Sample = { task_id: string; text: string; expects_change: boolean };
 const FILTERS = [
@@ -14,15 +15,35 @@ const FILTERS = [
   { key: "running", label: "Active" },
 ];
 
-function Composer({ onCreated }: { onCreated: (id: string) => void }) {
+function DomainSwitch({ domain, onChange }: { domain: string; onChange: (d: string) => void }) {
+  return (
+    <div className="panel p-1 flex gap-1" role="tablist" aria-label="Business domain">
+      {DOMAINS.map((d) => (
+        <button key={d.name} role="tab" aria-selected={domain === d.name} onClick={() => onChange(d.name)}
+          className={clsx("relative isolate flex-1 rounded-lg px-3 py-1.5 text-sm transition-colors",
+            domain === d.name ? "text-text" : "text-muted hover:text-text")}>
+          {domain === d.name && (
+            <motion.span layoutId="domain-pill" className="absolute inset-0 -z-10 rounded-lg border border-line-2 bg-panel-2"
+              transition={{ type: "spring", stiffness: 420, damping: 34 }} />
+          )}
+          {d.title}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Composer({ domain, onCreated }: { domain: string; onCreated: (id: string) => void }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const { data: samples } = usePoll<Sample[]>("/api/samples", 3_600_000);
+  const { data: samples } = usePoll<Sample[]>(`/api/samples?domain=${domain}`, 3_600_000);
+  const info = DOMAINS.find((d) => d.name === domain) ?? DOMAINS[0];
+  useEffect(() => { setText(""); setErr(null); }, [domain]);
   const submit = async () => {
     setBusy(true); setErr(null);
     try {
-      const r = await api<{ id: string }>("/api/tickets", { method: "POST", body: JSON.stringify({ text }),
+      const r = await api<{ id: string }>("/api/tickets", { method: "POST", body: JSON.stringify({ text, domain }),
         headers: { "idempotency-key": `ui-${crypto.randomUUID()}` } });
       setText(""); onCreated(r.id);
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
@@ -31,11 +52,11 @@ function Composer({ onCreated }: { onCreated: (id: string) => void }) {
     <div className="panel p-4">
       <div className="text-xs uppercase tracking-[0.14em] text-faint">New ticket</div>
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={5}
-        placeholder="Write a support ticket (identify yourself by email, or by name + zip), or pick a real benchmark ticket below."
+        placeholder={`Write a support ticket, or pick a real benchmark ticket below. ${info.hint}`}
         className="mt-2 w-full resize-none bg-panel-2 border border-line rounded-lg px-3 py-2 text-sm outline-none focus:border-agent" />
       {samples && samples.length > 0 && (
         <div className="mt-2">
-          <div className="text-[11px] text-faint mb-1">Real tickets from τ²-bench retail (test split):</div>
+          <div className="text-[11px] text-faint mb-1">Real tickets from τ²-bench {domain}:</div>
           <div className="flex flex-wrap gap-1.5">
             {samples.slice(0, 8).map((s) => (
               <button key={s.task_id} onClick={() => setText(s.text)} title={s.text}
@@ -61,7 +82,13 @@ function Composer({ onCreated }: { onCreated: (id: string) => void }) {
 export default function ConsolePage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState("all");
-  const { data: rows, error } = usePoll<TicketRow[]>("/api/tickets?limit=100", 3000);
+  const [domain, setDomain] = useDomain();
+  const { data: rows, error } = usePoll<TicketRow[]>(`/api/tickets?limit=100&domain=${domain}`, 3000);
+  const switchDomain = (d: string) => {
+    if (d === domain) return;
+    setDomain(d); setSelected(null);
+    window.history.replaceState(null, "", `/console/?d=${d}`);
+  };
 
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get("id");
@@ -69,7 +96,7 @@ export default function ConsolePage() {
   }, []);
   const select = (id: string) => {
     setSelected(id);
-    window.history.replaceState(null, "", `/console/?id=${id}`);
+    window.history.replaceState(null, "", `/console/?d=${domain}&id=${id}`);
   };
   useEffect(() => {
     if (!selected && rows?.length) setSelected(rows[0].id);
@@ -83,7 +110,8 @@ export default function ConsolePage() {
     <Shell wide>
       <div className="grid grid-cols-1 xl:grid-cols-[380px_1fr] gap-5">
         <div className="space-y-4">
-          <Composer onCreated={select} />
+          <DomainSwitch domain={domain} onChange={switchDomain} />
+          <Composer domain={domain} onCreated={select} />
           <div className="panel">
             <div className="flex items-center gap-1 p-2 border-b border-line">
               {FILTERS.map((f) => (
@@ -93,7 +121,7 @@ export default function ConsolePage() {
                 </button>
               ))}
             </div>
-            <div className="max-h-[calc(100vh-460px)] min-h-[200px] overflow-y-auto scroll-thin">
+            <div className="max-h-[calc(100vh-510px)] min-h-[200px] overflow-y-auto scroll-thin">
               {error && <div className="p-4 text-sm text-danger">API unreachable: {error}</div>}
               {rows && !visible.length && <div className="p-6 text-sm text-muted text-center">No tickets here yet. Submit one above.</div>}
               {visible.map((r) => {
