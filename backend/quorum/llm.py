@@ -147,6 +147,7 @@ class ProviderState:
 
 
 _QUOTA_HINTS = re.compile(r"per day|daily|quota|RPD|requests per day|exceeded your current", re.I)
+_JSON_MODE_FAILURE = re.compile(r"response_format|Failed to generate JSON|json_validate_failed", re.I)
 _RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"')
 _QUOTA_ID = re.compile(r'"quotaId"\s*:\s*"([^"]+)"')
 
@@ -240,9 +241,12 @@ class LLMPool:
             raise QuotaExhausted(f"{cfg.name}: authentication failed ({resp.status_code}); check the API key")
         if resp.status_code == 402:
             raise QuotaExhausted(f"{cfg.name}: plan or billing not active (402): {resp.text[:200]}")
-        if resp.status_code == 400 and cfg.json_mode and "response_format" in resp.text:
-            cfg.json_mode = False  # provider/model rejects JSON mode: fall back to prompt-only JSON
-            raise TransientError(f"{cfg.name}: JSON mode unsupported, retrying without it")
+        if resp.status_code == 400 and cfg.json_mode and _JSON_MODE_FAILURE.search(resp.text):
+            # The provider rejects JSON mode, or its constrained decoder failed on this output (Groq:
+            # "Failed to generate JSON"). Retry with prompt-only JSON; our own parser and repair round
+            # still validate the result.
+            cfg.json_mode = False
+            raise TransientError(f"{cfg.name}: JSON mode failed, retrying without it")
         if resp.status_code >= 500:
             raise TransientError(f"{cfg.name}: HTTP {resp.status_code}")
         if resp.status_code >= 400:
