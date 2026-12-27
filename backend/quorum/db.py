@@ -118,9 +118,6 @@ def loads(value: str | None) -> Any:
     return json.loads(value) if value else None
 
 
-RETAIL_KINDS = {"users": "user", "orders": "order", "products": "product"}
-
-
 def index_columns(kind: str, doc: dict) -> dict:
     """Lookup columns used by deterministic authentication."""
     if kind != "user" or "email" not in doc:
@@ -274,9 +271,9 @@ class SqlRepository:
 class MemoryRepository:
     """In-memory repository over a raw tau2-style db.json dict (evaluation and tests)."""
 
-    def __init__(self, data: dict, kinds: dict[str, str] | None = None):
+    def __init__(self, data: dict, kinds: dict[str, str]):
         self.docs: dict[Key, dict] = {}
-        for plural, kind in (kinds or RETAIL_KINDS).items():
+        for plural, kind in kinds.items():
             for eid, doc in data[plural].items():
                 self.docs[(kind, eid)] = doc
         self.versions: dict[Key, int] = {k: 1 for k in self.docs}

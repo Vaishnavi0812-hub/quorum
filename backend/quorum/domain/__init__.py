@@ -7,8 +7,7 @@ from quorum.domain.base import Domain
 
 def domains() -> dict[str, Domain]:
     from quorum.domain.airline.domain import AIRLINE
-    from quorum.domain.retail.domain import RETAIL
-    return {d.name: d for d in (RETAIL, AIRLINE)}
+    return {d.name: d for d in (AIRLINE,)}
 
 
 def get_domain(name: str) -> Domain:

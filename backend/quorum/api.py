@@ -29,8 +29,7 @@ from quorum.llm import LLMPool, providers_from_env  # noqa: E402
 from quorum.orchestrator import Engine  # noqa: E402
 
 # Each domain runs in its own workspace (its own data, tickets, commits and operator memory).
-# Retail keeps the original "demo" workspace so existing deployments keep their history.
-WORKSPACES = {"retail": os.environ.get("QUORUM_WORKSPACE", "demo"), "airline": "airline"}
+WORKSPACES = {"airline": os.environ.get("QUORUM_WORKSPACE", "airline")}
 SECRET = os.environ.get("QUORUM_SECRET", "dev-secret-change-me")
 ACCESS_CODE = os.environ.get("OPERATOR_ACCESS_CODE", "quorum-demo")
 FRONTEND_DIR = Path(os.environ.get("QUORUM_FRONTEND_DIR", Path(__file__).resolve().parents[2] / "frontend" / "out"))
@@ -140,7 +139,7 @@ def operator(x_operator_token: str | None = Header(default=None)) -> str:
 
 class TicketIn(BaseModel):
     text: str = Field(min_length=10, max_length=4000)
-    domain: str = "retail"
+    domain: str = "airline"
 
 
 class LoginIn(BaseModel):
@@ -170,7 +169,7 @@ async def list_domains():
 
 
 @app.get("/api/config")
-async def config(domain: str = "retail"):
+async def config(domain: str = "airline"):
     e = engine_for(domain)
     return {"domain": domain, "workspace": e.workspace, "resolvers": e.n, "policy": e.policy.__dict__,
             "providers": e.pool.status(),
@@ -280,7 +279,7 @@ async def rerun_ticket(tid: str, who: str = Depends(operator)):
 
 
 @app.get("/api/entities/{kind}/{eid:path}")
-async def get_entity(kind: str, eid: str, domain: str = "retail"):
+async def get_entity(kind: str, eid: str, domain: str = "airline"):
     engine = engine_for(domain)
     kinds = list(engine.domain.kinds.values())
     if kind not in kinds:
@@ -301,7 +300,7 @@ async def get_entity(kind: str, eid: str, domain: str = "retail"):
 
 
 @app.get("/api/stats")
-async def stats(domain: str = "retail"):
+async def stats(domain: str = "airline"):
     engine = engine_for(domain)
     async with engine.db.engine.connect() as conn:
         rows = (await conn.execute(sa.select(tickets.c.status, sa.func.count()).where(
@@ -313,7 +312,7 @@ _samples: dict[str, list] = {}
 
 
 @app.get("/api/samples")
-async def samples(domain: str = "retail"):
+async def samples(domain: str = "airline"):
     """Real benchmark tickets (tau2-bench, test split first) to try in the demo."""
     engine_for(domain)
     if domain not in _samples:
@@ -324,7 +323,7 @@ async def samples(domain: str = "retail"):
 
 
 @app.get("/api/precedents")
-async def list_precedents(domain: str = "retail"):
+async def list_precedents(domain: str = "airline"):
     rows = await engine_for(domain).memory.all()
     return [{k: r[k] for k in ("id", "ticket_id", "summary", "decision", "note", "created_at")} for r in rows]
 
@@ -338,7 +337,7 @@ async def eval_results():
 
 
 @app.post("/api/admin/reset")
-async def reset(domain: str = "retail", who: str = Depends(operator)):
+async def reset(domain: str = "airline", who: str = Depends(operator)):
     engine = engine_for(domain)
     if any(t["status"] in ("running", "queued") for t in await list_tickets(200, domain)):
         raise HTTPException(409, "tickets are in flight")

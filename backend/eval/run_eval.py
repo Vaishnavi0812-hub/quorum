@@ -1,4 +1,4 @@
-"""Benchmark Quorum against single-agent baselines on tau2-bench (retail or airline, ticket mode).
+"""Benchmark Quorum against single-agent baselines on tau2-bench airline (ticket mode).
 
 For every task, the real intake agent and N resolver agents (one per provider)
 run against a fresh in-memory copy of the benchmark database. Each resolver's
@@ -14,7 +14,7 @@ Outcomes per ticket:
   harmful        = a state change was committed that differs from ground truth (the costly error)
   deferred       = not auto-resolved (escalated to a human, or the agent failed / declined)
 
-Usage:  python -m eval.run_eval [--domain airline] --split test [--limit 10] [--out name]
+Usage:  python -m eval.run_eval --split test [--limit 10] [--out name]
 The run is resumable: tasks already present in <out>.jsonl are skipped.
 """
 
@@ -118,7 +118,7 @@ def score(records: list[dict]) -> dict:
 
 async def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--domain", default="retail", choices=["retail", "airline"])
+    ap.add_argument("--domain", default="airline", choices=["airline"])
     ap.add_argument("--split", default="test", choices=["train", "test", "all"])
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", default=None)
@@ -141,8 +141,7 @@ async def main() -> None:
     tasks = [t for t in await load_tasks(domain=args.domain) if args.split == "all" or t.split == args.split]
     if args.limit:
         tasks = tasks[: args.limit]
-    name = args.out or (f"{args.domain}-" if args.domain != "retail" else "") + \
-        f"{args.split}-{'+'.join(sorted(set(providers)))}"
+    name = args.out or f"{args.domain}-{args.split}-{'+'.join(sorted(set(providers)))}"
     RESULTS.mkdir(parents=True, exist_ok=True)
     path = RESULTS / f"{name}.jsonl"
     done = {json.loads(line)["task_id"] for line in path.read_text().splitlines()} if path.exists() else set()

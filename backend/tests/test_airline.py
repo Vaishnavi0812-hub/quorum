@@ -10,7 +10,7 @@ from quorum.domain.toolkit import ScopeError, ToolError
 from quorum.store import Fork
 
 AIR = get_domain("airline")
-DB = load_db("airline")
+DB = load_db()
 
 
 @pytest.fixture(scope="module")

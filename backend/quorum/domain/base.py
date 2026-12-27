@@ -64,7 +64,7 @@ def run_invariants(invariants: list[Invariant], fork: Fork, user_id: str | None)
 class Domain:
     name: str                      # url-safe id, also the default workspace suffix
     title: str                     # shown in the UI
-    business: str                  # "retail back-office", used in agent instructions
+    business: str                  # "airline operations back-office", used in agent instructions
     data_dir: Path
     kinds: dict[str, str]          # db.json top-level key -> entity kind
     tools: dict[str, ToolSpec]

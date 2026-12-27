@@ -5,8 +5,8 @@ Division of labour (agents only where judgment is needed):
 * Intake agent (1 model call): reads the untrusted ticket and extracts
   identity claims, the explicit requests, and signs of manipulation.
 * Authentication (deterministic, per domain): resolves the identity claims to
-  exactly one customer (retail: email, or name + zip; airline: user id, with
-  any name given checked against it). A model never decides whose account
+  exactly one customer (airline: the user id, with any name given checked
+  against it). A model never decides whose account
   is acted on.
 * Context assembly (deterministic, per domain): the customer's records,
   compacted for small free-tier context budgets, with policy-relevant facts
