@@ -207,9 +207,17 @@ python -m eval.run_eval --split test               # held-out tasks; resumable
 - Agreement across providers reduces but does not remove correlated errors; the invariants are the second line of defence. Free-tier models are weaker than frontier models, and rate limits make full evaluation runs slow.
 - The precedent memory is lexical (BM25), not semantic.
 
-## Credits
+## Credits and third-party disclosure
 
-- [τ²-bench](https://github.com/sierra-research/tau2-bench) (Sierra Research, MIT): retail database, tasks, policy and split in [data/retail/](data/retail/) (licence included). Our tools re-implement its retail semantics, with one deliberate fix to the per-variant price lookup in item modification.
-- Models are used through the providers' free tiers: Groq (OpenAI gpt-oss-120b, Alibaba Qwen 3.8), OpenRouter (NVIDIA Nemotron 3.5), optionally Google Gemini.
-- FastAPI, SQLAlchemy, httpx, pydantic, Next.js, React, Tailwind CSS, Motion (all open source).
-- All application code, agent and orchestration logic, prompts and UI were written during the hackathon submission window.
+- **[τ²-bench](https://github.com/sierra-research/tau2-bench)** (Sierra Research, MIT licence):
+  - the retail database, tasks, policy and train/test split in [data/retail/](data/retail/), with the licence included;
+  - our retail tools re-implement its retail semantics, with one deliberate fix to the per-variant price lookup in item modification;
+  - the resolver's condensed ticket-mode policy is a rewrite of its `policy.md`.
+- **Models,** used through free tiers: Groq (OpenAI gpt-oss-120b, Alibaba Qwen 3.8 27B), OpenRouter (NVIDIA Nemotron 3.5 Super), optionally Google Gemini.
+- **Starter template:** the frontend was scaffolded with Vercel's official `create-next-app`. Only its configuration files remain; all pages and components were written for this project.
+- **Libraries** (open source):
+  - backend: FastAPI, Uvicorn, SQLAlchemy, aiosqlite, asyncpg, httpx, pydantic, python-dotenv, pytest;
+  - frontend: Next.js, React, Tailwind CSS, Motion, clsx.
+- **Fonts:** Inter and JetBrains Mono (SIL Open Font License), served through `next/font`.
+- **Infrastructure:** Docker base images `node:22-alpine` and `python:3.13-slim`, hosted on Render (free tier) with Neon Postgres (free tier).
+- **Original work:** all application code, agent and orchestration logic, prompts, tests, the benchmark harness and the UI were written during the hackathon submission window (December 2026).
