@@ -30,12 +30,12 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from quorum.agents import AuthResult, IntakeResult, ResolverOutcome, authenticate, run_intake, run_resolver
+from quorum.agents import AuthResult, IntakeResult, ResolverOutcome, run_intake, run_resolver
 from quorum.arbiter import QuorumPolicy, decide
 from quorum.db import (Database, SqlRepository, StaleStateError, commits, dumps, events, loads, new_id, runs,
                        tickets)
-from quorum.domain.retail.invariants import check_all
-from quorum.domain.retail.tools import ScopeError, ToolContext, ToolError, run_tool
+from quorum.domain.base import Domain
+from quorum.domain.toolkit import ScopeError, ToolError
 from quorum.llm import LLMError, LLMPool, NoProviderAvailable, QuotaExhausted, Usage
 from quorum.memory import PrecedentMemory
 from quorum.store import EntityNotFound, Fork
@@ -69,9 +69,10 @@ class EventBus:
 
 
 class Engine:
-    def __init__(self, db: Database, pool: LLMPool, workspace: str = "demo",
-                 policy: QuorumPolicy | None = None, n_resolvers: int = 3):
-        self.db, self.pool, self.workspace = db, pool, workspace
+    def __init__(self, db: Database, pool: LLMPool, domain: Domain, workspace: str = "demo",
+                 policy: QuorumPolicy | None = None, n_resolvers: int = 3,
+                 slots: asyncio.Semaphore | None = None):
+        self.db, self.pool, self.domain, self.workspace = db, pool, domain, workspace
         self.repo = SqlRepository(db, workspace)
         self.policy = policy or QuorumPolicy()
         self.n = n_resolvers
@@ -79,15 +80,16 @@ class Engine:
         self.memory = PrecedentMemory(db, workspace)
         self.queue: asyncio.Queue[str] = asyncio.Queue()
         self.concurrency = int(os.environ.get("QUORUM_MAX_CONCURRENT_TICKETS", 2))
+        # Shared across the engines of all domains: free model quotas are global, not per domain.
+        self.slots = slots or asyncio.Semaphore(self.concurrency)
         self.max_attempts = 2
-        self.product_index: dict[str, str] = {}
+        self.index: dict = {}
         self._workers: list[asyncio.Task] = []
         self._live_forks: dict[str, dict[str, Fork]] = {}
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
-        products = await self.repo.list_kind("product")
-        self.product_index = {item: pid for pid, p in products for item in p["variants"]}
+        self.index = await self.domain.build_index(self.repo)
         async with self.db.engine.connect() as conn:
             pending = (await conn.execute(sa.select(tickets.c.id).where(
                 tickets.c.workspace == self.workspace, tickets.c.status.notin_(TERMINAL))
@@ -104,7 +106,8 @@ class Engine:
         while True:
             tid = await self.queue.get()
             try:
-                await self.process(tid)
+                async with self.slots:
+                    await self.process(tid)
             except Exception as exc:  # last-resort guard: never kill the worker
                 await self._set(tid, status="failed", error=f"internal error: {exc!r}")
                 await self.bus.publish(tid, "ticket.failed", {"error": repr(exc)})
@@ -169,7 +172,7 @@ class Engine:
         last: Exception | None = None
         for provider in self.pool.assign(len(self.pool.configured) or 1):
             try:
-                intake, usage, meta = await run_intake(self.pool, provider, text)
+                intake, usage, meta = await run_intake(self.pool, provider, text, self.domain)
                 return intake, {**meta, "tokens_in": usage.tokens_in, "tokens_out": usage.tokens_out,
                                 "latency_ms": usage.latency_ms}
             except LLMError as exc:
@@ -185,7 +188,7 @@ class Engine:
         await self._set(tid, intake=dumps(intake.model_dump() | {"meta": meta}))
         await self.bus.publish(tid, "intake.done", intake.model_dump() | {"provider": meta["provider"]})
 
-        auth: AuthResult = await authenticate(self.repo, intake)
+        auth: AuthResult = await self.domain.authenticate(self.repo, intake)
         await self.bus.publish(tid, "auth.done", auth.__dict__)
         if not auth.user_id:
             decision = {"outcome": "escalate", "reason": f"authentication failed: {auth.detail}", "clusters": [],
@@ -209,8 +212,8 @@ class Engine:
             await self.bus.publish(tid, "resolver.step", {"slot": slot, **step.as_dict()})
 
         async def one(slot: int, provider: str) -> ResolverOutcome:
-            kwargs = dict(slot=slot, pool=self.pool, repo=self.repo, user_id=auth.user_id, ticket=text, intake=intake,
-                          product_index=self.product_index, precedents=precedents, on_step=on_step)
+            kwargs = dict(slot=slot, pool=self.pool, repo=self.repo, domain=self.domain, user_id=auth.user_id,
+                          ticket=text, intake=intake, index=self.index, precedents=precedents, on_step=on_step)
             outcome = await run_resolver(provider=provider, **kwargs)
             if outcome.status == "failed" and outcome.error and outcome.error.startswith(("quota", "rate", "transient")):
                 spare = [p for p in self.pool.available() if p != provider]
@@ -226,7 +229,7 @@ class Engine:
         outcomes = await asyncio.gather(*(one(i, p) for i, p in enumerate(providers)))
         await self._store_runs(tid, outcomes, auth.user_id)
 
-        decision = decide(outcomes, auth.user_id, self.policy)
+        decision = decide(outcomes, auth.user_id, self.policy, self.domain)
         if intake.suspicious and decision["outcome"] == "commit":
             decision["outcome"] = "approval_required"
             decision["reason"] = f"consensus reached, but the ticket looks manipulative ({intake.suspicion_reason}); human approval required"
@@ -273,7 +276,7 @@ class Engine:
                 "status": o.status, "fingerprint": o.fingerprint, "diff": dumps(o.diff()), "plan": dumps(o.plan),
                 "reply": o.reply, "rationale": (o.rationale or o.error or "")[:4000],
                 "trace": dumps([s.as_dict() for s in o.trace]),
-                "invariants": dumps(check_all(o.fork, user_id) if o.fork and o.status == "plan" else []),
+                "invariants": dumps(self.domain.check_all(o.fork, user_id) if o.fork and o.status == "plan" else []),
                 "tokens_in": o.usage.tokens_in, "tokens_out": o.usage.tokens_out, "llm_calls": o.usage.calls,
                 "latency_ms": o.usage.latency_ms, "created_at": now})
         async with self.db.engine.begin() as conn:
@@ -298,16 +301,17 @@ class Engine:
         if run is None:
             raise ValueError("unknown candidate fingerprint")
         fork = Fork(self.repo, label="operator-replay")
-        ctx = ToolContext(fork, t["user_id"], self.product_index)
+        ctx = self.domain.make_ctx(fork, t["user_id"], self.index)
         try:
             for call in run["plan"] or []:
-                await run_tool(ctx, call["tool"], call["args"])
-        except (ToolError, ScopeError, EntityNotFound) as exc:
+                await self.domain.run_tool(ctx, call["tool"], call["args"])
+            await self.domain.prepare_fork(fork, t["user_id"])
+        except (ToolError, ScopeError, EntityNotFound, ValueError) as exc:
             raise ValueError(f"the approved plan no longer applies to the current state: {exc}")
         if fork.fingerprint() != choice:
             raise ValueError("current state differs from what the resolvers saw; the plan would now produce a "
                              "different change. Re-run the ticket instead.")
-        invariants = check_all(fork, t["user_id"])
+        invariants = self.domain.check_all(fork, t["user_id"])
         failed = [i for i in invariants if not i["passed"]]
         if failed and not override:
             raise ValueError("invariants fail for this candidate: " +

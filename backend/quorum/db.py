@@ -118,6 +118,18 @@ def loads(value: str | None) -> Any:
     return json.loads(value) if value else None
 
 
+RETAIL_KINDS = {"users": "user", "orders": "order", "products": "product"}
+
+
+def index_columns(kind: str, doc: dict) -> dict:
+    """Lookup columns used by deterministic authentication."""
+    if kind != "user" or "email" not in doc:
+        return {"email": None, "name_zip": None}
+    name, zip_code = doc.get("name") or {}, (doc.get("address") or {}).get("zip", "")
+    return {"email": doc["email"].lower(),
+            "name_zip": f"{name.get('first_name', '').lower()}|{name.get('last_name', '').lower()}|{zip_code}"}
+
+
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
 
@@ -159,19 +171,12 @@ class Database:
             return (await conn.execute(sa.select(sa.func.count()).select_from(entities)
                                        .where(entities.c.workspace == workspace))).scalar_one()
 
-    async def seed_retail(self, workspace: str, db_json: Path, reset: bool = False) -> int:
+    async def seed(self, workspace: str, db_json: Path, kinds: dict[str, str], reset: bool = False) -> int:
+        """Load a tau2-style db.json; ``kinds`` maps its top-level keys to entity kinds."""
         data = json.loads(db_json.read_text(encoding="utf-8"))
-        rows = []
-        for user_id, u in data["users"].items():
-            rows.append({"workspace": workspace, "kind": "user", "id": user_id, "doc": dumps(u), "version": 1,
-                         "email": u["email"].lower(),
-                         "name_zip": f"{u['name']['first_name'].lower()}|{u['name']['last_name'].lower()}|{u['address']['zip']}"})
-        for oid, o in data["orders"].items():
-            rows.append({"workspace": workspace, "kind": "order", "id": oid, "doc": dumps(o), "version": 1,
-                         "email": None, "name_zip": None})
-        for pid, p in data["products"].items():
-            rows.append({"workspace": workspace, "kind": "product", "id": pid, "doc": dumps(p), "version": 1,
-                         "email": None, "name_zip": None})
+        rows = [{"workspace": workspace, "kind": kind, "id": eid, "doc": dumps(doc), "version": 1,
+                 **index_columns(kind, doc)}
+                for plural, kind in kinds.items() for eid, doc in data[plural].items()]
         async with self.engine.begin() as conn:
             if reset:
                 ids = sa.select(tickets.c.id).where(tickets.c.workspace == workspace)
@@ -200,10 +205,22 @@ class Database:
                 if self.is_postgres:
                     q = q.with_for_update()
                 current = (await conn.execute(q)).scalar_one_or_none()
+                if seen == 0 and current is None:
+                    continue  # entity created by this fork and still absent: insert below
                 if current != seen:
                     raise StaleStateError(f"{kind} {eid}: read at v{seen}, now v{current}")
             for (kind, eid), doc in sorted(write_set.items()):
                 seen = touched[(kind, eid)]
+                if seen == 0:
+                    try:
+                        async with conn.begin_nested():
+                            await conn.execute(entities.insert().values(
+                                workspace=workspace, kind=kind, id=eid, doc=dumps(doc), version=1,
+                                **index_columns(kind, doc)))
+                    except sa.exc.IntegrityError:
+                        raise StaleStateError(f"{kind} {eid}: created concurrently")
+                    new_versions[f"{kind}:{eid}"] = 1
+                    continue
                 res = await conn.execute(
                     entities.update()
                     .where(entities.c.workspace == workspace, entities.c.kind == kind,
@@ -257,9 +274,9 @@ class SqlRepository:
 class MemoryRepository:
     """In-memory repository over a raw tau2-style db.json dict (evaluation and tests)."""
 
-    def __init__(self, data: dict):
+    def __init__(self, data: dict, kinds: dict[str, str] | None = None):
         self.docs: dict[Key, dict] = {}
-        for kind, plural in (("user", "users"), ("order", "orders"), ("product", "products")):
+        for plural, kind in (kinds or RETAIL_KINDS).items():
             for eid, doc in data[plural].items():
                 self.docs[(kind, eid)] = doc
         self.versions: dict[Key, int] = {k: 1 for k in self.docs}

@@ -23,22 +23,16 @@ stays self-consistent.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any
 
+from quorum.domain.toolkit import (  # noqa: F401 - re-exported
+    READ, WRITE, ScopeError, ToolError, ToolSpec, calculate, compact_json, run_registered,
+)
 from quorum.store import EntityNotFound, Fork
 
-READ, WRITE = "read", "write"
 ALLOWED_CANCEL_REASONS = {"no longer needed", "ordered by mistake"}
 
-
-class ToolError(ValueError):
-    """A business-rule rejection, reported back to the agent as data."""
-
-
-class ScopeError(PermissionError):
-    """Attempt to read or modify data outside the authenticated customer."""
 
 
 @dataclass
@@ -106,13 +100,6 @@ async def list_all_product_types(ctx: ToolContext) -> dict:
     return dict(sorted(names.items()))
 
 
-async def calculate(ctx: ToolContext, expression: str) -> str:
-    if not expression or not all(c in "0123456789+-*/(). " for c in expression):
-        raise ToolError("Invalid characters in expression")
-    try:
-        return str(round(float(eval(expression, {"__builtins__": None}, {})), 2))  # noqa: S307 - charset-restricted
-    except Exception as exc:  # syntax error, division by zero
-        raise ToolError(f"Invalid expression: {exc}")
 
 
 # --------------------------------------------------------------- write tools
@@ -281,34 +268,6 @@ _STRS = {"type": "array", "items": {"type": "string"}}
 _ADDR = {k: _STR for k in ("address1", "address2", "city", "state", "country", "zip")}
 
 
-@dataclass(frozen=True)
-class ToolSpec:
-    name: str
-    kind: str
-    fn: Callable[..., Awaitable[Any]]
-    params: dict[str, dict]
-    description: str
-
-    def validate(self, args: Any) -> dict:
-        if not isinstance(args, dict):
-            raise ToolError(f"{self.name}: arguments must be an object")
-        unknown = set(args) - set(self.params)
-        missing = set(self.params) - set(args)
-        if unknown or missing:
-            raise ToolError(f"{self.name}: missing {sorted(missing)} unknown {sorted(unknown)}")
-        for key, schema in self.params.items():
-            value = args[key]
-            if schema["type"] == "string" and not isinstance(value, str):
-                raise ToolError(f"{self.name}.{key} must be a string")
-            if schema["type"] == "array" and not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
-                raise ToolError(f"{self.name}.{key} must be a list of strings")
-        return args
-
-    def signature(self) -> str:
-        args = ", ".join(f"{k}: {'list[str]' if v['type'] == 'array' else 'str'}" for k, v in self.params.items())
-        return f"{self.name}({args}) [{self.kind}] - {self.description}"
-
-
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in [
     ToolSpec("get_user_details", READ, get_user_details, {"user_id": _STR}, "Profile, payment methods (with gift card balances) and order ids."),
     ToolSpec("get_order_details", READ, get_order_details, {"order_id": _STR}, "Full order: status, items, address, payment history."),
@@ -337,11 +296,4 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in [
 
 
 async def run_tool(ctx: ToolContext, name: str, args: Any) -> Any:
-    spec = TOOLS.get(name)
-    if spec is None:
-        raise ToolError(f"Unknown tool '{name}'")
-    return await spec.fn(ctx, **spec.validate(args))
-
-
-def compact_json(value: Any) -> str:
-    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+    return await run_registered(TOOLS, ctx, name, args)

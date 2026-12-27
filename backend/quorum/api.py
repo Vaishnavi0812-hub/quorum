@@ -22,13 +22,15 @@ from pydantic import BaseModel, Field
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from quorum.arbiter import QuorumPolicy  # noqa: E402
-from quorum.benchmark import DATA_DIR, load_tasks  # noqa: E402
+from quorum.benchmark import load_tasks  # noqa: E402
 from quorum.db import commits, database_from_env, entities, events, loads, tickets  # noqa: E402
-from quorum.domain.retail.invariants import INVARIANTS  # noqa: E402
+from quorum.domain import domains  # noqa: E402
 from quorum.llm import LLMPool, providers_from_env  # noqa: E402
 from quorum.orchestrator import Engine  # noqa: E402
 
-WORKSPACE = os.environ.get("QUORUM_WORKSPACE", "demo")
+# Each domain runs in its own workspace (its own data, tickets, commits and operator memory).
+# Retail keeps the original "demo" workspace so existing deployments keep their history.
+WORKSPACES = {"retail": os.environ.get("QUORUM_WORKSPACE", "demo"), "airline": "airline"}
 SECRET = os.environ.get("QUORUM_SECRET", "dev-secret-change-me")
 ACCESS_CODE = os.environ.get("OPERATOR_ACCESS_CODE", "quorum-demo")
 FRONTEND_DIR = Path(os.environ.get("QUORUM_FRONTEND_DIR", Path(__file__).resolve().parents[2] / "frontend" / "out"))
@@ -36,25 +38,52 @@ EVAL_DIR = Path(__file__).resolve().parents[1] / "eval" / "results"
 
 
 class State:
-    engine: Engine
+    engines: dict[str, Engine]
+    pool: LLMPool
+
+    @property
+    def engine(self) -> Engine:  # any engine: they share the database and the model pool
+        return next(iter(self.engines.values()))
 
 
 state = State()
+
+
+def engine_for(domain: str) -> Engine:
+    e = state.engines.get(domain)
+    if e is None:
+        raise HTTPException(404, f"unknown domain '{domain}'; available: {sorted(state.engines)}")
+    return e
+
+
+async def engine_of_ticket(tid: str) -> Engine:
+    async with state.engine.db.engine.connect() as conn:
+        ws = (await conn.execute(sa.select(tickets.c.workspace).where(tickets.c.id == tid))).scalar_one_or_none()
+    e = next((e for e in state.engines.values() if e.workspace == ws), None)
+    if e is None:
+        raise HTTPException(404, "ticket not found")
+    return e
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db = database_from_env()
     await db.create()
-    if await db.entity_count(WORKSPACE) == 0:
-        await db.seed_retail(WORKSPACE, DATA_DIR / "db.json")
-    pool = LLMPool(providers_from_env())
+    state.pool = pool = LLMPool(providers_from_env())
     policy = QuorumPolicy(k=int(os.environ.get("QUORUM_K", 2)), mode=os.environ.get("QUORUM_MODE", "majority"),
                           auto_commit_limit=float(os.environ.get("QUORUM_AUTO_COMMIT_LIMIT", 1000)))
-    state.engine = Engine(db, pool, WORKSPACE, policy, n_resolvers=int(os.environ.get("QUORUM_N", 3)))
-    await state.engine.start()
+    slots = asyncio.Semaphore(int(os.environ.get("QUORUM_MAX_CONCURRENT_TICKETS", 2)))
+    state.engines = {}
+    for name, dom in domains().items():
+        ws = WORKSPACES.get(name, name)
+        if await db.entity_count(ws) == 0:
+            await db.seed(ws, dom.data_dir / "db.json", dom.kinds)
+        engine = Engine(db, pool, dom, ws, policy, n_resolvers=int(os.environ.get("QUORUM_N", 3)), slots=slots)
+        await engine.start()
+        state.engines[name] = engine
     yield
-    await state.engine.stop()
+    for engine in state.engines.values():
+        await engine.stop()
     await pool.aclose()
 
 
@@ -111,6 +140,7 @@ def operator(x_operator_token: str | None = Header(default=None)) -> str:
 
 class TicketIn(BaseModel):
     text: str = Field(min_length=10, max_length=4000)
+    domain: str = "retail"
 
 
 class LoginIn(BaseModel):
@@ -128,14 +158,23 @@ class DecisionIn(BaseModel):
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True, "providers": state.engine.pool.configured, "workspace": WORKSPACE}
+    return {"ok": True, "providers": state.pool.configured, "domains": sorted(state.engines)}
+
+
+@app.get("/api/domains")
+async def list_domains():
+    return [{"name": n, "title": e.domain.title, "kinds": list(e.domain.kinds.values()),
+             "examples": e.domain.entity_examples,
+             "invariants": [{"code": i.code, "title": i.title} for i in e.domain.invariants]}
+            for n, e in state.engines.items()]
 
 
 @app.get("/api/config")
-async def config():
-    e = state.engine
-    return {"workspace": WORKSPACE, "resolvers": e.n, "policy": e.policy.__dict__,
-            "providers": e.pool.status(), "invariants": [{"code": i.code, "title": i.title} for i in INVARIANTS],
+async def config(domain: str = "retail"):
+    e = engine_for(domain)
+    return {"domain": domain, "workspace": e.workspace, "resolvers": e.n, "policy": e.policy.__dict__,
+            "providers": e.pool.status(),
+            "invariants": [{"code": i.code, "title": i.title} for i in e.domain.invariants],
             "concurrency": e.concurrency}
 
 
@@ -149,40 +188,46 @@ async def login(body: LoginIn):
 
 @app.post("/api/tickets", status_code=202)
 async def create_ticket(body: TicketIn, request: Request, idempotency_key: str | None = Header(default=None)):
-    if not state.engine.pool.configured:
+    engine = engine_for(body.domain)
+    if not engine.pool.configured:
         raise HTTPException(503, "no model provider is configured on this deployment (set a free API key)")
     ticket_limiter.check(client_ip(request))
-    tid, created = await state.engine.submit(body.text.strip(), idempotency_key)
-    return {"id": tid, "created": created}
+    tid, created = await engine.submit(body.text.strip(), idempotency_key)
+    return {"id": tid, "created": created, "domain": body.domain}
 
 
 @app.get("/api/tickets")
-async def list_tickets(limit: int = 50):
+async def list_tickets(limit: int = 50, domain: str | None = None):
+    names = [domain] if domain else list(state.engines)
+    by_ws = {engine_for(n).workspace: n for n in names}
     async with state.engine.db.engine.connect() as conn:
         rows = (await conn.execute(sa.select(tickets.c.id, tickets.c.text, tickets.c.status, tickets.c.user_id,
-                                             tickets.c.created_at, tickets.c.updated_at, tickets.c.decision)
-                                   .where(tickets.c.workspace == WORKSPACE)
+                                             tickets.c.created_at, tickets.c.updated_at, tickets.c.decision,
+                                             tickets.c.workspace)
+                                   .where(tickets.c.workspace.in_(list(by_ws)))
                                    .order_by(tickets.c.created_at.desc()).limit(min(limit, 200)))).mappings().all()
     out = []
     for r in rows:
         d = loads(r["decision"]) or {}
         out.append({**{k: r[k] for k in ("id", "text", "status", "user_id", "created_at", "updated_at")},
+                    "domain": by_ws[r["workspace"]],
                     "outcome": d.get("outcome"), "votes": [c["votes"] for c in d.get("clusters", [])]})
     return out
 
 
 @app.get("/api/tickets/{tid}")
 async def get_ticket(tid: str):
-    t = await state.engine.get_ticket(tid)
+    engine = await engine_of_ticket(tid)
+    t = await engine.get_ticket(tid)
     if not t:
         raise HTTPException(404, "ticket not found")
-    return t
+    return {**t, "domain": engine.domain.name}
 
 
 @app.get("/api/tickets/{tid}/events")
 async def ticket_events(tid: str, request: Request):
     """Server-sent events: full history first, then live updates."""
-    engine = state.engine
+    engine = await engine_of_ticket(tid)
     q = engine.bus.subscribe(tid)
 
     async def stream():
@@ -214,7 +259,8 @@ async def ticket_events(tid: str, request: Request):
 @app.post("/api/tickets/{tid}/decision")
 async def decide_ticket(tid: str, body: DecisionIn, who: str = Depends(operator)):
     try:
-        return await state.engine.operator_decide(tid, body.choice, body.note, who, body.override_invariants)
+        engine = await engine_of_ticket(tid)
+        return await engine.operator_decide(tid, body.choice, body.note, who, body.override_invariants)
     except LookupError as exc:
         raise HTTPException(404, str(exc))
     except ValueError as exc:
@@ -223,23 +269,27 @@ async def decide_ticket(tid: str, body: DecisionIn, who: str = Depends(operator)
 
 @app.post("/api/tickets/{tid}/rerun")
 async def rerun_ticket(tid: str, who: str = Depends(operator)):
-    t = await state.engine.get_ticket(tid)
+    engine = await engine_of_ticket(tid)
+    t = await engine.get_ticket(tid)
     if not t:
         raise HTTPException(404, "ticket not found")
     if t["status"] in ("committed", "running", "queued"):
         raise HTTPException(409, f"ticket is {t['status']}")
-    await state.engine.rerun(tid)
+    await engine.rerun(tid)
     return {"status": "queued"}
 
 
 @app.get("/api/entities/{kind}/{eid:path}")
-async def get_entity(kind: str, eid: str):
-    if kind not in ("user", "order", "product"):
-        raise HTTPException(400, "kind must be user, order or product")
-    async with state.engine.db.engine.connect() as conn:
+async def get_entity(kind: str, eid: str, domain: str = "retail"):
+    engine = engine_for(domain)
+    kinds = list(engine.domain.kinds.values())
+    if kind not in kinds:
+        raise HTTPException(400, f"kind must be one of {kinds}")
+    ws = engine.workspace
+    async with engine.db.engine.connect() as conn:
         row = (await conn.execute(sa.select(entities.c.doc, entities.c.version).where(
-            entities.c.workspace == WORKSPACE, entities.c.kind == kind, entities.c.id == eid))).first()
-        history = (await conn.execute(sa.select(commits).where(commits.c.workspace == WORKSPACE)
+            entities.c.workspace == ws, entities.c.kind == kind, entities.c.id == eid))).first()
+        history = (await conn.execute(sa.select(commits).where(commits.c.workspace == ws)
                                       .order_by(commits.c.committed_at.desc()).limit(300))).mappings().all()
     if not row:
         raise HTTPException(404, "not found")
@@ -251,24 +301,31 @@ async def get_entity(kind: str, eid: str):
 
 
 @app.get("/api/stats")
-async def stats():
-    async with state.engine.db.engine.connect() as conn:
+async def stats(domain: str = "retail"):
+    engine = engine_for(domain)
+    async with engine.db.engine.connect() as conn:
         rows = (await conn.execute(sa.select(tickets.c.status, sa.func.count()).where(
-            tickets.c.workspace == WORKSPACE).group_by(tickets.c.status))).all()
-    return {"by_status": {s: n for s, n in rows}, "providers": state.engine.pool.status()}
+            tickets.c.workspace == engine.workspace).group_by(tickets.c.status))).all()
+    return {"by_status": {s: n for s, n in rows}, "providers": state.pool.status()}
+
+
+_samples: dict[str, list] = {}
 
 
 @app.get("/api/samples")
-async def samples():
-    """Real benchmark tickets (tau2-bench retail, test split) to try in the demo."""
-    tasks = await load_tasks()
-    return [{"task_id": t.task_id, "text": t.ticket, "expects_change": bool(t.gt_diff)}
-            for t in tasks if t.split == "test"][:12]
+async def samples(domain: str = "retail"):
+    """Real benchmark tickets (tau2-bench, test split first) to try in the demo."""
+    engine_for(domain)
+    if domain not in _samples:
+        tasks = sorted(await load_tasks(domain=domain), key=lambda t: t.split != "test")
+        _samples[domain] = [{"task_id": t.task_id, "text": t.ticket, "expects_change": bool(t.gt_diff)}
+                            for t in tasks][:12]
+    return _samples[domain]
 
 
 @app.get("/api/precedents")
-async def list_precedents():
-    rows = await state.engine.memory.all()
+async def list_precedents(domain: str = "retail"):
+    rows = await engine_for(domain).memory.all()
     return [{k: r[k] for k in ("id", "ticket_id", "summary", "decision", "note", "created_at")} for r in rows]
 
 
@@ -281,11 +338,13 @@ async def eval_results():
 
 
 @app.post("/api/admin/reset")
-async def reset(who: str = Depends(operator)):
-    if any(t["status"] in ("running", "queued") for t in await list_tickets(200)):
+async def reset(domain: str = "retail", who: str = Depends(operator)):
+    engine = engine_for(domain)
+    if any(t["status"] in ("running", "queued") for t in await list_tickets(200, domain)):
         raise HTTPException(409, "tickets are in flight")
-    await state.engine.db.seed_retail(WORKSPACE, DATA_DIR / "db.json", reset=True)
-    return {"status": "reset", "by": who}
+    await engine.db.seed(engine.workspace, engine.domain.data_dir / "db.json", engine.domain.kinds, reset=True)
+    engine.index = await engine.domain.build_index(engine.repo)
+    return {"status": "reset", "domain": domain, "by": who}
 
 
 @app.exception_handler(Exception)

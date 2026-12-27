@@ -21,7 +21,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from quorum.agents import ResolverOutcome
-from quorum.domain.retail.invariants import check_all, money_moved
+from quorum.domain.base import Domain
 from quorum.store import EMPTY_FINGERPRINT
 
 
@@ -48,7 +48,7 @@ def divergence(candidates: list[dict]) -> list[dict]:
     return out
 
 
-def decide(outcomes: list[ResolverOutcome], user_id: str | None, policy: QuorumPolicy) -> dict:
+def decide(outcomes: list[ResolverOutcome], user_id: str | None, policy: QuorumPolicy, domain: Domain) -> dict:
     clusters: dict[str, list[ResolverOutcome]] = defaultdict(list)
     abstained = []
     for o in outcomes:
@@ -60,7 +60,7 @@ def decide(outcomes: list[ResolverOutcome], user_id: str | None, policy: QuorumP
         "providers": sorted({m.provider for m in members}),
         "kind": "no_change" if fp == EMPTY_FINGERPRINT else "change",
         "diff": members[0].diff(), "plan": members[0].plan,
-        "money_moved": money_moved(members[0].fork) if members[0].fork else 0.0,
+        "money_moved": domain.money_moved(members[0].fork) if members[0].fork else 0.0,
     } for fp, members in ranked]
     base = {"clusters": cluster_view,
             "abstained": [{"slot": o.slot, "provider": o.provider, "status": o.status,
@@ -86,14 +86,14 @@ def decide(outcomes: list[ResolverOutcome], user_id: str | None, policy: QuorumP
         return {**base, "outcome": "no_action", "reason": f"{len(top)} resolvers agree nothing should change",
                 "winner": top_fp, "winner_slot": winner.slot, "divergence": []}
 
-    invariants = check_all(winner.fork, user_id)
+    invariants = domain.check_all(winner.fork, user_id)
     failed = [i for i in invariants if not i["passed"]]
     if failed:
         return {**base, "outcome": "blocked", "reason": "consensus reached but policy invariants failed: "
                 + "; ".join(v for i in failed for v in i["violations"]),
                 "winner": top_fp, "winner_slot": winner.slot, "invariants": invariants,
                 "divergence": divergence(cluster_view) if len(ranked) > 1 else []}
-    moved = money_moved(winner.fork)
+    moved = domain.money_moved(winner.fork)
     if moved > policy.auto_commit_limit:
         return {**base, "outcome": "approval_required",
                 "reason": f"consensus reached; ${moved:.2f} exceeds the auto-commit limit of ${policy.auto_commit_limit:.2f}",

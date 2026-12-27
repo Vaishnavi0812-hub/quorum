@@ -99,7 +99,9 @@ async def test_invariant_catches_modification_after_item_change(db):
 async def test_commit_is_serializable_and_idempotent(tmp_path, db):
     database = Database(f"sqlite+aiosqlite:///{tmp_path / 't.sqlite3'}")
     await database.create()
-    await database.seed_retail("w", __import__("quorum.benchmark", fromlist=["DATA_DIR"]).DATA_DIR / "db.json")
+    from quorum.domain import get_domain
+    retail = get_domain("retail")
+    await database.seed("w", retail.data_dir / "db.json", retail.kinds)
     repo = SqlRepository(database, "w")
     index = product_index_of(db)
     order_id, order = next((o, d) for o, d in db["orders"].items() if d["status"] == "pending")

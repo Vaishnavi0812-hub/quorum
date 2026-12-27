@@ -110,6 +110,8 @@ class Fork:
     async def _load(self, kind: str, entity_id: str) -> dict:
         key = (kind, entity_id)
         if key in self.working:
+            if self.working[key] is None:
+                raise EntityNotFound(f"{kind} {entity_id} not found")
             return self.working[key]
         row = await self.repo.get(kind, entity_id)
         if row is None:
@@ -130,6 +132,18 @@ class Fork:
             return True
         except EntityNotFound:
             return False
+
+    async def create(self, kind: str, entity_id: str, doc: dict) -> dict:
+        """Stage a brand-new entity. Its read version is 0, so the commit inserts it and
+        fails as stale if another commit created the same id first."""
+        key = (kind, entity_id)
+        if key in self.working or await self.repo.get(kind, entity_id) is not None:
+            raise ValueError(f"{kind} {entity_id} already exists")
+        self.read_versions[key] = 0
+        self.base_docs[key] = None
+        self.working[key] = copy.deepcopy(doc)
+        self.dirty.add(key)
+        return self.working[key]
 
     async def for_update(self, kind: str, entity_id: str) -> dict:
         """The fork's private mutable copy. Mutations stay inside the fork."""

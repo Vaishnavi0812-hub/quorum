@@ -1,4 +1,4 @@
-"""Benchmark Quorum against single-agent baselines on tau2-bench retail (ticket mode).
+"""Benchmark Quorum against single-agent baselines on tau2-bench (retail or airline, ticket mode).
 
 For every task, the real intake agent and N resolver agents (one per provider)
 run against a fresh in-memory copy of the benchmark database. Each resolver's
@@ -14,7 +14,7 @@ Outcomes per ticket:
   harmful        = a state change was committed that differs from ground truth (the costly error)
   deferred       = not auto-resolved (escalated to a human, or the agent failed / declined)
 
-Usage:  python -m eval.run_eval --split test [--limit 10] [--out name]
+Usage:  python -m eval.run_eval [--domain airline] --split test [--limit 10] [--out name]
 The run is resumable: tasks already present in <out>.jsonl are skipped.
 """
 
@@ -33,10 +33,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
-from quorum.agents import authenticate, run_intake, run_resolver  # noqa: E402
+from quorum.agents import run_intake, run_resolver  # noqa: E402
 from quorum.arbiter import QuorumPolicy, decide  # noqa: E402
-from quorum.benchmark import load_db, load_tasks, product_index_of  # noqa: E402
+from quorum.benchmark import load_db, load_tasks  # noqa: E402
 from quorum.db import MemoryRepository  # noqa: E402
+from quorum.domain import get_domain  # noqa: E402
 from quorum.llm import LLMError, LLMPool, providers_from_env  # noqa: E402
 from quorum.store import EMPTY_FINGERPRINT  # noqa: E402
 
@@ -53,29 +54,29 @@ def classify(fp: str | None, gt: str) -> str:
     return "harmful"
 
 
-async def run_task(pool: LLMPool, task, db: dict, index: dict, providers: list[str]) -> dict:
-    repo = MemoryRepository(db)
+async def run_task(pool: LLMPool, task, db: dict, index: dict, providers: list[str], domain) -> dict:
+    repo = MemoryRepository(db, domain.kinds)
     t0 = time.time()
     record = {"task_id": task.task_id, "split": task.split, "gt": task.gt_fingerprint,
               "gt_changes": len(task.gt_diff), "providers": providers}
     intake_provider = next((p for p in providers if pool.states[p].available), providers[0])
-    intake, usage, _ = await run_intake(pool, intake_provider, task.ticket)
-    auth = await authenticate(repo, intake)
+    intake, usage, _ = await run_intake(pool, intake_provider, task.ticket, domain)
+    auth = await domain.authenticate(repo, intake)
     record["auth"] = {"user_id": auth.user_id, "method": auth.method, "correct": auth.user_id == task.user_id}
     record["intake_tokens"] = usage.tokens_in + usage.tokens_out
     if not auth.user_id:
         record.update(resolvers=[], latency_s=round(time.time() - t0, 1))
         return record
     outcomes = await asyncio.gather(*(
-        run_resolver(slot=i, pool=pool, provider=p, repo=repo, user_id=auth.user_id, ticket=task.ticket,
-                     intake=intake, product_index=index, precedents=[])
+        run_resolver(slot=i, pool=pool, provider=p, repo=repo, domain=domain, user_id=auth.user_id,
+                     ticket=task.ticket, intake=intake, index=index, precedents=[])
         for i, p in enumerate(providers)))
     record["resolvers"] = [{"slot": o.slot, "provider": o.provider, "model": o.model, "status": o.status,
                             "fingerprint": o.fingerprint, "error": o.error, "calls": o.usage.calls,
                             "tokens": o.usage.tokens_in + o.usage.tokens_out,
                             "diff": o.diff()} for o in outcomes]
     for mode in ("majority", "unanimous"):
-        d = decide(outcomes, auth.user_id, QuorumPolicy(k=2, mode=mode, auto_commit_limit=1e12))
+        d = decide(outcomes, auth.user_id, QuorumPolicy(k=2, mode=mode, auto_commit_limit=1e12), domain)
         record[f"quorum_{mode}"] = {"outcome": d["outcome"], "winner": d.get("winner"), "reason": d["reason"]}
     record["latency_s"] = round(time.time() - t0, 1)
     return record
@@ -117,6 +118,7 @@ def score(records: list[dict]) -> dict:
 
 async def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--domain", default="retail", choices=["retail", "airline"])
     ap.add_argument("--split", default="test", choices=["train", "test", "all"])
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", default=None)
@@ -135,20 +137,23 @@ async def main() -> None:
         providers = [providers[i % len(providers)] for i in range(3)]
         print(f"note: only {len(set(providers))} provider(s) configured; resolver diversity is reduced")
 
-    tasks = [t for t in await load_tasks() if args.split == "all" or t.split == args.split]
+    domain = get_domain(args.domain)
+    tasks = [t for t in await load_tasks(domain=args.domain) if args.split == "all" or t.split == args.split]
     if args.limit:
         tasks = tasks[: args.limit]
-    name = args.out or f"{args.split}-{'+'.join(sorted(set(providers)))}"
+    name = args.out or (f"{args.domain}-" if args.domain != "retail" else "") + \
+        f"{args.split}-{'+'.join(sorted(set(providers)))}"
     RESULTS.mkdir(parents=True, exist_ok=True)
     path = RESULTS / f"{name}.jsonl"
     done = {json.loads(line)["task_id"] for line in path.read_text().splitlines()} if path.exists() else set()
-    db, index = load_db(), product_index_of(load_db())
+    db = load_db(args.domain)
+    index = await domain.build_index(MemoryRepository(db, domain.kinds))
 
     for task in tasks:
         if task.task_id in done:
             continue
         try:
-            rec = await run_task(pool, task, db, index, providers)
+            rec = await run_task(pool, task, db, index, providers, domain)
         except LLMError as exc:
             print(f"task {task.task_id}: stopped ({exc.kind}: {exc}). Re-run later to resume.")
             break
@@ -159,7 +164,7 @@ async def main() -> None:
               f"majority={rec.get('quorum_majority', {}).get('outcome')}  {rec['latency_s']}s", flush=True)
 
     records = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-    summary = {"name": name, "split": args.split, "providers": providers,
+    summary = {"name": name, "domain": args.domain, "split": args.split, "providers": providers,
                "models": {c.name: c.model for c in configs}, "generated_at": time.time(), **score(records)}
     (RESULTS / f"{name}.summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2))

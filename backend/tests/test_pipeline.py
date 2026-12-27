@@ -10,8 +10,9 @@ import json
 import pytest
 
 from quorum.arbiter import QuorumPolicy
-from quorum.benchmark import DATA_DIR, load_db
+from quorum.benchmark import load_db
 from quorum.db import Database
+from quorum.domain import get_domain
 from quorum.llm import LLMPool, ProviderConfig, QuotaExhausted, Usage
 from quorum.orchestrator import Engine
 
@@ -51,11 +52,11 @@ class ScriptedPool(LLMPool):
 async def make_engine(tmp_path, pool, **policy):
     db = Database(f"sqlite+aiosqlite:///{tmp_path / 'p.sqlite3'}")
     await db.create()
-    await db.seed_retail("w", DATA_DIR / "db.json")
+    retail = get_domain("retail")
+    await db.seed("w", retail.data_dir / "db.json", retail.kinds)
     policy.setdefault("auto_commit_limit", 1e9)
-    engine = Engine(db, pool, "w", QuorumPolicy(**policy), n_resolvers=3)
-    products = await engine.repo.list_kind("product")
-    engine.product_index = {i: pid for pid, p in products for i in p["variants"]}
+    engine = Engine(db, pool, retail, "w", QuorumPolicy(**policy), n_resolvers=3)
+    engine.index = await retail.build_index(engine.repo)
     return engine
 
 

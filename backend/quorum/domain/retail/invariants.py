@@ -13,20 +13,11 @@ Each invariant returns a list of human-readable violations (empty means it passe
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable
-
+from quorum.domain.base import Invariant, run_invariants
 from quorum.store import Fork
 
 IMMUTABLE_ORDER_FIELDS = ("order_id", "user_id", "fulfillments")
 TERMINAL_FOR_ITEM_CHANGES = ("pending (item modified)",)
-
-
-@dataclass(frozen=True)
-class Invariant:
-    code: str
-    title: str
-    check: Callable[[Fork, str | None], list[str]]
 
 
 def _orders(fork: Fork):
@@ -134,11 +125,7 @@ INVARIANTS: list[Invariant] = [
 
 
 def check_all(fork: Fork, user_id: str | None) -> list[dict]:
-    results = []
-    for inv in INVARIANTS:
-        violations = inv.check(fork, user_id)
-        results.append({"code": inv.code, "title": inv.title, "passed": not violations, "violations": violations})
-    return results
+    return run_invariants(INVARIANTS, fork, user_id)
 
 
 def money_moved(fork: Fork) -> float:

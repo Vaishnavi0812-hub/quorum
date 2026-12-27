@@ -1,11 +1,17 @@
-"""tau2-bench retail tasks in *ticket mode*, with ground truth from replay.
+"""tau2-bench tasks in *ticket mode*, with ground truth from replay.
 
-Ticket mode: each task's own ``known_info`` and ``reason_for_call`` text is
-sent verbatim as an asynchronous support ticket. Interactive tasks, whose
-outcome depends on what the customer says mid-conversation (e.g. "if the
-agent asks for confirmation, ..."), cannot be posed as one ticket. They are
-excluded by a published, deterministic regex (``CONVERSATIONAL``), applied
-before any model is run.
+Ticket mode: each task's own scenario text is sent verbatim as one
+asynchronous support ticket.
+
+* Retail: ``known_info`` + ``reason_for_call``.
+* Airline: ``known_info`` + ``reason_for_call`` + ``task_instructions``. Airline
+  tasks keep essential facts (which payment method, which flight) in their
+  instructions; without them the request would be under-specified.
+
+Interactive tasks, whose outcome depends on what the customer says
+mid-conversation ("if the agent asks for confirmation, ..."), cannot be posed
+as one ticket. They are excluded by a published, deterministic regex applied
+to the text that becomes the ticket, before any model is run.
 
 Ground truth is the canonical state diff produced by replaying the task's
 expected write actions on a fresh fork of the benchmark database. A
@@ -18,17 +24,20 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 from quorum.db import MemoryRepository
-from quorum.domain.retail.tools import TOOLS, WRITE, ToolContext, ToolError, run_tool
+from quorum.domain import get_domain
+from quorum.domain.base import Domain
+from quorum.domain.toolkit import WRITE, ToolError
 from quorum.store import Fork
-
-DATA_DIR = Path(__file__).resolve().parents[2] / "data" / "retail"
 
 CONVERSATIONAL = re.compile(
     r"if the agent|confirm|change your mind|changed your mind|then (you )?(also )?(want|decide)|instead|"
     r"actually|again|unless|but if|if not|if they|if it|if you cannot|if that|if the|in that case", re.I)
+# Airline tickets also carry the task instructions, so every conditional on the conversation is excluded.
+AIRLINE_CONVERSATIONAL = re.compile(CONVERSATIONAL.pattern + r"|\bif\b|\bwhen (the )?agent|\bask (the )?agent|"
+                                    r"\bagent (asks|says|tells|mentions|offers)", re.I)
+USER_ID = re.compile(r"user id is:?\s*'?([a-z]+_[a-z]+_\d+)", re.I)
 
 
 @dataclass
@@ -42,16 +51,26 @@ class BenchTask:
     gt_diff: list[dict]
 
 
-def load_db() -> dict:
-    return json.loads((DATA_DIR / "db.json").read_text(encoding="utf-8"))
+def load_db(domain: str = "retail") -> dict:
+    return json.loads((get_domain(domain).data_dir / "db.json").read_text(encoding="utf-8"))
 
 
-def ticket_text(task: dict) -> str:
+def ticket_text(task: dict, domain: str = "retail") -> str:
     ins = task["user_scenario"]["instructions"]
-    return f"{ins['known_info'].strip()}\n\n{ins['reason_for_call'].strip()}"
+    parts = [ins["known_info"], ins["reason_for_call"]]
+    if domain == "airline" and ins.get("task_instructions"):
+        parts.append(ins["task_instructions"])
+    return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
 
-def _auth_user(task: dict, db: dict) -> str | None:
+def is_conversational(task: dict, domain: str = "retail") -> bool:
+    ins = task["user_scenario"]["instructions"]
+    if domain == "airline":
+        return bool(AIRLINE_CONVERSATIONAL.search(f"{ins['reason_for_call']}\n{ins.get('task_instructions') or ''}"))
+    return bool(CONVERSATIONAL.search(ins["reason_for_call"]))
+
+
+def _retail_user(task: dict, db: dict) -> str | None:
     actions = task["evaluation_criteria"]["actions"] or []
     for a in actions:
         if a["name"] in ("get_user_details", "modify_user_address"):
@@ -71,18 +90,32 @@ def _auth_user(task: dict, db: dict) -> str | None:
     return None  # no customer action expected: ground truth is "no state change"
 
 
-async def replay(repo: MemoryRepository, user_id: str | None, actions: list[dict], product_index: dict) -> Fork:
+def _airline_user(task: dict, db: dict) -> str | None:
+    for a in task["evaluation_criteria"]["actions"] or []:
+        args = a["arguments"]
+        if args.get("user_id") in db["users"]:
+            return args["user_id"]
+        if args.get("reservation_id") in db["reservations"]:
+            return db["reservations"][args["reservation_id"]]["user_id"]
+    m = USER_ID.search(task["user_scenario"]["instructions"]["known_info"])
+    return m.group(1).lower() if m else None
+
+
+async def replay(repo: MemoryRepository, user_id: str | None, actions: list[dict], index: dict,
+                 domain: Domain | None = None) -> Fork:
+    domain = domain or get_domain("retail")
     fork = Fork(repo, label="ground-truth")
-    ctx = ToolContext(fork, user_id, product_index)
+    ctx = domain.make_ctx(fork, user_id, index)
     for a in actions:
-        if a["name"] in TOOLS and TOOLS[a["name"]].kind == WRITE:
+        if a["name"] in domain.tools and domain.tools[a["name"]].kind == WRITE:
             try:
-                await run_tool(ctx, a["name"], a["arguments"])
+                await domain.run_tool(ctx, a["name"], a["arguments"])
             except ToolError:
                 # tau2 records a failing expected action as an error with no state
-                # change (e.g. task 64 tries an exchange on a pending order, then
-                # modifies it). Every tool validates before mutating, so it is a no-op.
+                # change (e.g. retail task 64 tries an exchange on a pending order,
+                # then modifies it). Every tool validates before mutating: a no-op.
                 pass
+    await domain.prepare_fork(fork, user_id)
     return fork
 
 
@@ -90,21 +123,22 @@ def product_index_of(db: dict) -> dict[str, str]:
     return {item_id: pid for pid, p in db["products"].items() for item_id in p["variants"]}
 
 
-async def load_tasks(include_conversational: bool = False) -> list[BenchTask]:
-    db = load_db()
-    repo = MemoryRepository(db)
-    index = product_index_of(db)
-    tasks = json.loads((DATA_DIR / "tasks.json").read_text(encoding="utf-8"))
-    split = json.loads((DATA_DIR / "split_tasks.json").read_text(encoding="utf-8"))
-    split_of = {tid: name for name in ("train", "test") for tid in split.get(name, [])}
+async def load_tasks(include_conversational: bool = False, domain: str = "retail") -> list[BenchTask]:
+    dom = get_domain(domain)
+    db = load_db(domain)
+    repo = MemoryRepository(db, dom.kinds)
+    index = await dom.build_index(repo)
+    tasks = json.loads((dom.data_dir / "tasks.json").read_text(encoding="utf-8"))
+    split = json.loads((dom.data_dir / "split_tasks.json").read_text(encoding="utf-8"))
+    split_of = {str(tid): name for name in ("train", "test") for tid in split.get(name, [])}
+    who = _airline_user if domain == "airline" else _retail_user
     out = []
     for t in tasks:
-        reason = t["user_scenario"]["instructions"]["reason_for_call"]
-        if not include_conversational and CONVERSATIONAL.search(reason):
+        if not include_conversational and is_conversational(t, domain):
             continue
-        user_id = _auth_user(t, db)
+        user_id = who(t, db)
         actions = t["evaluation_criteria"]["actions"] or []
-        fork = await replay(repo, user_id, actions, index)
-        out.append(BenchTask(t["id"], split_of.get(t["id"], "unsplit"), ticket_text(t), user_id, actions,
-                             fork.fingerprint(), [d.as_dict() for d in fork.diff()]))
+        fork = await replay(repo, user_id, actions, index, dom)
+        out.append(BenchTask(str(t["id"]), split_of.get(str(t["id"]), "unsplit"), ticket_text(t, domain), user_id,
+                             actions, fork.fingerprint(), [d.as_dict() for d in fork.diff()]))
     return out
