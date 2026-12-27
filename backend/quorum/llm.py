@@ -78,7 +78,7 @@ class ProviderConfig:
 # Free tiers with no card required (verify the current limits in each console).
 PROVIDER_DEFAULTS = {
     "mistral": ("https://api.mistral.ai/v1", "mistral-medium-latest", 50),
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash", 10),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash", 5),
     "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", 25),
     "openrouter": ("https://openrouter.ai/api/v1", "nvidia/nemotron-3.5-super-vl:free", 15),
 }
@@ -89,7 +89,7 @@ OUTPUT_BUDGET = {"gemini": 8192, "openrouter": 8192, "mistral": 4096}
 
 def providers_from_env() -> list[ProviderConfig]:
     out = []
-    order = os.environ.get("QUORUM_PROVIDER_ORDER", "mistral,gemini,groq,openrouter").split(",")
+    order = os.environ.get("QUORUM_PROVIDER_ORDER", "groq,gemini,openrouter,mistral").split(",")
     for name in [n.strip() for n in order if n.strip()]:
         if name not in PROVIDER_DEFAULTS:
             continue
@@ -143,6 +143,20 @@ class ProviderState:
 
 
 _QUOTA_HINTS = re.compile(r"per day|daily|quota|RPD|requests per day|exceeded your current", re.I)
+_RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"')
+_QUOTA_ID = re.compile(r'"quotaId"\s*:\s*"([^"]+)"')
+
+
+def _structured_retry(text: str) -> tuple[float, bool | None]:
+    """Google-style 429 bodies name the exhausted quota and a retry delay.
+
+    The same "exceeded your current quota" message is used for per-minute and per-day limits,
+    so the quota id decides: only a per-day quota parks the provider.
+    """
+    delay = _RETRY_DELAY.search(text)
+    ids = _QUOTA_ID.findall(text)
+    per_day = any("PerDay" in q for q in ids) if ids else None
+    return (float(delay.group(1)) if delay else 0.0), per_day
 
 
 def extract_json(text: str) -> Any:
@@ -207,9 +221,13 @@ class LLMPool:
         latency = int((time.time() - t0) * 1000)
         st.calls_today += 1
         if resp.status_code == 429:
-            text = resp.text[:500]
+            text = resp.text
             retry_after = float(resp.headers.get("retry-after", "0") or 0)
-            if (_QUOTA_HINTS.search(text) and retry_after == 0) or retry_after > 120:
+            hinted, per_day = _structured_retry(text)
+            retry_after = retry_after or hinted
+            if per_day is None:  # no structured detail: fall back to wording
+                per_day = bool(_QUOTA_HINTS.search(text[:500])) and retry_after == 0
+            if per_day or retry_after > 120:
                 raise QuotaExhausted(f"{cfg.name}: {text[:200]}")
             err = RateLimited(f"{cfg.name}: rate limited")
             err.retry_after = retry_after or 5.0  # type: ignore[attr-defined]
@@ -253,7 +271,7 @@ class LLMPool:
                 st.failures += 1
                 st.last_error = str(exc)
                 wait = getattr(exc, "retry_after", 5.0)
-                if attempt == self.max_retries or wait > 30:
+                if attempt == self.max_retries or wait > 90:
                     raise
                 await asyncio.sleep(wait + random.random())
             except TransientError as exc:
