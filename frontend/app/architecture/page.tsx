@@ -44,7 +44,7 @@ export default function ArchitecturePage() {
       <p className="text-sm text-muted mt-1 max-w-3xl">Models are used only where judgment is needed. Everything that decides whether something happens to your data is deterministic code.</p>
       <div className="mt-6 grid md:grid-cols-6 gap-2">
         {FLOW.map((f, i) => (
-          <div key={f.t} className="relative panel p-3">
+          <div key={f.t} className="relative panel lift p-3">
             <div className="text-[10px] mono" style={{ color: f.c }}>{String(i + 1).padStart(2, "0")}</div>
             <div className="font-medium text-sm mt-1">{f.t}</div>
             <div className="text-xs text-muted mt-1 leading-relaxed">{f.s}</div>
@@ -60,7 +60,7 @@ export default function ArchitecturePage() {
           <h2 className="text-lg font-semibold">{sec.h}</h2>
           <div className="mt-3 grid md:grid-cols-2 gap-3">
             {sec.items.map(([t, d]) => (
-              <div key={t} className="panel p-4"><div className="font-medium text-sm">{t}</div><p className="text-sm text-muted mt-1 leading-relaxed">{d}</p></div>
+              <div key={t} className="panel lift p-4"><div className="font-medium text-sm">{t}</div><p className="text-sm text-muted mt-1 leading-relaxed">{d}</p></div>
             ))}
           </div>
         </section>

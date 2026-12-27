@@ -48,7 +48,7 @@ function Composer({ onCreated }: { onCreated: (id: string) => void }) {
       )}
       <div className="mt-3 flex items-center gap-3">
         <button disabled={busy || text.trim().length < 10} onClick={submit}
-          className="rounded-lg bg-agent text-bg font-medium px-4 py-1.5 text-sm disabled:opacity-40 hover:brightness-110">
+          className="btn-shine rounded-lg font-medium px-4 py-1.5 text-sm disabled:opacity-40">
           {busy ? "Submitting…" : "Resolve autonomously"}
         </button>
         <span className="text-[11px] text-faint">3 independent agents · runs on free model tiers</span>

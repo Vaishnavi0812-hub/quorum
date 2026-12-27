@@ -54,8 +54,9 @@ function LaneCard({ lane, winner, decided }: { lane: Lane; winner: string | null
   const running = lane.status === "running";
   return (
     <motion.div layout initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }}
-      className={clsx("panel p-3 flex gap-3 min-h-[132px] transition-colors",
-        inWinner ? "border-commit/60" : decided && lane.fingerprint ? "border-line-2" : "")}>
+      className={clsx("panel relative overflow-hidden p-3 flex gap-3 min-h-[132px] transition-[border-color,box-shadow] duration-500",
+        running && "sheen",
+        inWinner ? "border-commit/60 winner-glow" : decided && lane.fingerprint ? "border-line-2" : "")}>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 text-xs">
           <span className={clsx("h-2 w-2 rounded-full", running && "live-dot")}

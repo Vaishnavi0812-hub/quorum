@@ -23,7 +23,7 @@ export function Glyph({ fp, size = 40, dim = false }: { fp: string | null | unde
   if (fp === EMPTY_FINGERPRINT) {
     return (
       <div style={{ width: size, height: size, opacity: dim ? 0.45 : 1 }}
-        className="rounded-[10px] border border-info/50 bg-info/10 grid place-items-center text-info mono"
+        className="glyph-in rounded-[10px] border border-info/50 bg-info/10 grid place-items-center text-info mono"
         title="No state change">
         <span style={{ fontSize: size * 0.42 }}>∅</span>
       </div>
@@ -36,11 +36,11 @@ export function Glyph({ fp, size = 40, dim = false }: { fp: string | null | unde
     const mc = c < 3 ? c : 4 - c; // mirrored, like a seal
     cells.push(bits[(r * 3 + mc + 7) % bits.length] === 1);
   }
-  const fg = `hsl(${hue} 85% 64%)`;
+  const fg = `hsl(${hue} 88% 66%)`;
   return (
-    <div style={{ width: size, height: size, opacity: dim ? 0.45 : 1, background: `hsl(${hue} 60% 12%)`,
+    <div style={{ width: size, height: size, opacity: dim ? 0.45 : 1, background: `color-mix(in oklab, hsl(${hue} 45% 14%) 70%, var(--panel))`,
       borderColor: `hsl(${hue} 70% 40%)` }}
-      className="rounded-[10px] border p-[12%] grid grid-cols-5 gap-[6%]" title={`state change ${fp}`}>
+      className="glyph-in rounded-[10px] border p-[12%] grid grid-cols-5 gap-[6%]" title={`state change ${fp}`}>
       {cells.map((on, i) => (
         <div key={i} className="rounded-[2px]" style={{ background: on ? fg : "transparent" }} />
       ))}

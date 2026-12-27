@@ -4,6 +4,7 @@ import clsx from "clsx";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
+import { motion } from "motion/react";
 import { api, Config, usePoll } from "@/lib/api";
 
 const NAV = [
@@ -63,7 +64,7 @@ function SignIn({ onClose }: { onClose: () => void }) {
         <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Access code" type="password"
           className="w-full bg-panel-2 border border-line rounded-lg px-3 py-2 outline-none focus:border-agent" />
         {err && <div className="text-sm text-danger">{err}</div>}
-        <button className="w-full rounded-lg bg-agent text-bg font-medium py-2 hover:brightness-110">Sign in</button>
+        <button className="btn-shine w-full rounded-lg font-medium py-2">Sign in</button>
       </form>
     </div>
   );
@@ -93,20 +94,27 @@ export function Shell({ children, wide = false }: { children: React.ReactNode; w
   const operator = useOperator();
   const [signIn, setSignIn] = useState(false);
   return (
-    <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-40 border-b border-line bg-bg/85 backdrop-blur">
+    <div className="relative min-h-screen flex flex-col">
+      <div className="aurora" aria-hidden><span /><span /><span /></div>
+      <header className="sticky top-0 z-40 border-b border-line bg-bg/75 backdrop-blur-md">
         <div className={clsx("mx-auto flex items-center gap-6 px-5 h-14", wide ? "max-w-[1600px]" : "max-w-6xl")}>
           <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
             <Logo /> Quorum
           </Link>
           <nav className="flex items-center gap-1 text-sm">
-            {NAV.map((n) => (
-              <Link key={n.href} href={n.href}
-                className={clsx("px-3 py-1.5 rounded-md transition-colors",
-                  path?.startsWith(n.href.replace(/\/$/, "")) ? "bg-panel-2 text-text" : "text-muted hover:text-text")}>
-                {n.label}
-              </Link>
-            ))}
+            {NAV.map((n) => {
+              const active = path?.startsWith(n.href.replace(/\/$/, ""));
+              return (
+                <Link key={n.href} href={n.href}
+                  className={clsx("relative isolate px-3 py-1.5 rounded-md transition-colors", active ? "text-text" : "text-muted hover:text-text")}>
+                  {active && (
+                    <motion.span layoutId="nav-pill" className="absolute inset-0 -z-10 rounded-md border border-line-2 bg-panel-2"
+                      transition={{ type: "spring", stiffness: 420, damping: 34 }} />
+                  )}
+                  {n.label}
+                </Link>
+              );
+            })}
           </nav>
           <div className="ml-auto flex items-center gap-5">
             <ProviderStrip config={config} />
@@ -124,7 +132,9 @@ export function Shell({ children, wide = false }: { children: React.ReactNode; w
           </div>
         </div>
       </header>
-      <main className={clsx("mx-auto w-full flex-1 px-5 py-6", wide ? "max-w-[1600px]" : "max-w-6xl")}>{children}</main>
+      <motion.main key={path} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.35, ease: [0.2, 0.8, 0.2, 1] }}
+        className={clsx("relative z-10 mx-auto w-full flex-1 px-5 py-6", wide ? "max-w-[1600px]" : "max-w-6xl")}>{children}</motion.main>
       {signIn && <SignIn onClose={() => setSignIn(false)} />}
     </div>
   );

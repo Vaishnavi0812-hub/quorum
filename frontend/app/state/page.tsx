@@ -37,7 +37,7 @@ export default function StatePage() {
         </select>
         <input value={id} onChange={(e) => setId(e.target.value)} placeholder={kind === "order" ? "#W2611340" : kind === "user" ? "james_li_5688" : "9523456873"}
           className="flex-1 bg-panel-2 border border-line rounded-lg px-3 py-2 text-sm mono outline-none focus:border-agent" />
-        <button className="rounded-lg bg-agent text-bg px-4 text-sm font-medium">Inspect</button>
+        <button className="btn-shine rounded-lg px-4 text-sm font-medium">Inspect</button>
       </form>
       {err && <div className="mt-4 text-sm text-danger">{err}</div>}
       {entity && (

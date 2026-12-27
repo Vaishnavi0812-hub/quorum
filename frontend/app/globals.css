@@ -1,22 +1,22 @@
 @import "tailwindcss";
 
-/* Quorum design tokens: a dark operations console. Colour carries meaning:
-   green = committed, amber = needs a human, red = harmful/blocked,
-   periwinkle = agents at work. Nothing is decorative. */
+/* Quorum design tokens: "Ember & Verdigris on Aubergine".
+   Colour carries meaning: ember = agents at work, verdigris = committed,
+   gold = needs a human, rose = harmful/blocked, lilac = deterministic code. */
 :root {
-  --bg: #090b0e;
-  --panel: #0f1217;
-  --panel-2: #141820;
-  --line: #1e242d;
-  --line-2: #2a313c;
-  --text: #e7eaee;
-  --muted: #8b94a1;
-  --faint: #5b6471;
-  --agent: #8b9bff;
-  --commit: #3ddc97;
-  --review: #f5b84b;
-  --danger: #ff6b6b;
-  --info: #5cc8ff;
+  --bg: #0d0a12;
+  --panel: #15111c;
+  --panel-2: #1d1726;
+  --line: #2a2135;
+  --line-2: #3d3049;
+  --text: #f4eee7;
+  --muted: #ab9fb6;
+  --faint: #716780;
+  --agent: #ff7b47;
+  --commit: #4fe3c1;
+  --review: #f5d06a;
+  --danger: #ff4f86;
+  --info: #b39dff;
 }
 
 @theme inline {
@@ -49,20 +49,59 @@ body {
 }
 
 ::selection {
-  background: color-mix(in oklab, var(--agent) 35%, transparent);
+  background: color-mix(in oklab, var(--agent) 40%, transparent);
 }
 
 .grid-bg {
   background-image:
-    linear-gradient(to right, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px);
+    linear-gradient(to right, color-mix(in oklab, var(--line) 60%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in oklab, var(--line) 60%, transparent) 1px, transparent 1px);
   background-size: 32px 32px;
 }
 
+/* ------------------------------------------------------------ surfaces */
 .panel {
-  background: var(--panel);
+  background:
+    linear-gradient(180deg, color-mix(in oklab, var(--text) 3%, transparent), transparent 40%),
+    var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
+}
+
+/* Lift + ember rim on hover (transform/opacity only: composited, cheap). */
+.lift {
+  transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.35s, box-shadow 0.35s;
+}
+.lift:hover {
+  transform: translateY(-3px);
+  border-color: color-mix(in oklab, var(--agent) 45%, var(--line));
+  box-shadow: 0 18px 40px -22px color-mix(in oklab, var(--agent) 60%, transparent);
+}
+
+.text-gradient {
+  background: linear-gradient(100deg, var(--agent) 0%, var(--review) 45%, var(--commit) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Primary button with a light sweep on hover. */
+.btn-shine {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, var(--agent), color-mix(in oklab, var(--agent) 70%, var(--review)));
+  color: var(--bg);
+}
+.btn-shine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.45) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 0.7s ease;
+}
+.btn-shine:hover::after {
+  transform: translateX(120%);
 }
 
 .mono {
@@ -78,8 +117,113 @@ body {
   border-radius: 6px;
 }
 
+/* ------------------------------------------------------------ ambient backdrop */
+.aurora {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+.aurora > span {
+  position: absolute;
+  width: 60vmax;
+  height: 60vmax;
+  border-radius: 50%;
+  will-change: transform;
+}
+.aurora > span:nth-child(1) {
+  top: -30vmax;
+  left: -15vmax;
+  background: radial-gradient(closest-side, color-mix(in oklab, var(--agent) 16%, transparent), transparent);
+  animation: drift-a 38s ease-in-out infinite alternate;
+}
+.aurora > span:nth-child(2) {
+  bottom: -35vmax;
+  right: -20vmax;
+  background: radial-gradient(closest-side, color-mix(in oklab, var(--commit) 11%, transparent), transparent);
+  animation: drift-b 46s ease-in-out infinite alternate;
+}
+.aurora > span:nth-child(3) {
+  top: 20vh;
+  right: 10vw;
+  width: 40vmax;
+  height: 40vmax;
+  background: radial-gradient(closest-side, color-mix(in oklab, var(--info) 9%, transparent), transparent);
+  animation: drift-a 52s ease-in-out infinite alternate-reverse;
+}
+@keyframes drift-a {
+  to { transform: translate3d(12vw, 8vh, 0) scale(1.15); }
+}
+@keyframes drift-b {
+  to { transform: translate3d(-10vw, -12vh, 0) scale(1.1); }
+}
+
+/* ------------------------------------------------------------ 3D fork scene */
+.scene {
+  perspective: 1100px;
+}
+.scene-rig {
+  transform-style: preserve-3d;
+  transform: rotateX(58deg) rotateZ(-38deg);
+}
+.fork-plane {
+  position: absolute;
+  inset: 0;
+  border-radius: 22px;
+  border: 1px solid color-mix(in oklab, var(--line-2) 80%, transparent);
+  background:
+    linear-gradient(135deg, color-mix(in oklab, var(--panel-2) 92%, transparent), color-mix(in oklab, var(--panel) 70%, transparent));
+  box-shadow: 0 30px 60px -30px rgb(0 0 0 / 0.8);
+  transform-style: preserve-3d;
+}
+.fork-plane.agree {
+  border-color: color-mix(in oklab, var(--commit) 55%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--commit) 20%, transparent), 0 30px 60px -30px rgb(0 0 0 / 0.8);
+}
+.fork-plane.dissent {
+  border-color: color-mix(in oklab, var(--danger) 45%, transparent);
+}
+@keyframes hover-z {
+  0%, 100% { transform: translateZ(var(--z)); }
+  50% { transform: translateZ(calc(var(--z) + 14px)); }
+}
+.fork-plane {
+  animation: hover-z 6s ease-in-out infinite;
+  animation-delay: var(--delay, 0s);
+}
+
+/* Fingerprint glyphs flip in like a card when a result appears. */
+@keyframes glyph-in {
+  from { transform: perspective(400px) rotateY(-90deg); opacity: 0; }
+  to { transform: perspective(400px) rotateY(0); opacity: 1; }
+}
+.glyph-in {
+  animation: glyph-in 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* ------------------------------------------------------------ resolver lanes */
+/* A light sweeps across a lane while its agent is working. */
+.sheen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 35%, color-mix(in oklab, var(--agent) 10%, transparent) 50%, transparent 65%);
+  transform: translateX(-100%);
+  animation: sheen 2.2s ease-in-out infinite;
+}
+@keyframes sheen {
+  to { transform: translateX(100%); }
+}
+.winner-glow {
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--commit) 25%, transparent),
+    0 16px 40px -20px color-mix(in oklab, var(--commit) 55%, transparent);
+}
+
+/* ------------------------------------------------------------ live indicators */
 @keyframes pulse-ring {
-  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--agent) 55%, transparent); }
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--agent) 60%, transparent); }
   100% { box-shadow: 0 0 0 10px transparent; }
 }
 .live-dot {
@@ -95,5 +239,6 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-dot, .flow { animation: none; }
+  .live-dot, .flow, .aurora > span, .fork-plane, .glyph-in, .sheen::before { animation: none !important; }
+  .lift, .lift:hover, .btn-shine::after { transition: none; transform: none; }
 }
