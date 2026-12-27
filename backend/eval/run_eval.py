@@ -93,7 +93,7 @@ def score(records: list[dict]) -> dict:
         for rec in records:
             r = next((x for x in rec.get("resolvers", []) if x["provider"] == p), None)
             tally[classify(r["fingerprint"] if r else None, rec["gt"])] += 1
-            if r and r["status"] == "failed" and not (r.get("error") or "").startswith("bad_output"):
+            if r and r.get("status") == "failed" and not (r.get("error") or "").startswith("bad_output"):
                 unavailable += 1
         out[f"single:{p}"] = {k: v / n for k, v in tally.items()} | {"n": n, "unavailable": unavailable / n}
     for mode in ("majority", "unanimous"):
