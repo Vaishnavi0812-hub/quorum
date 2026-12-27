@@ -5,6 +5,8 @@ import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { api, Cluster, Decision, EntityDiff, QEvent, STATUS, Ticket, TraceStep, useTicketEvents } from "@/lib/api";
+import { PlaneIcon } from "./Aircraft";
+import { BoardingPass, passFromReservation, Refund, Stamp } from "./BoardingPass";
 import { EMPTY_FINGERPRINT, Glyph } from "./Glyph";
 import { useOperator } from "./Shell";
 
@@ -61,11 +63,17 @@ function LaneCard({ lane, winner, decided }: { lane: Lane; winner: string | null
         <div className="flex items-center gap-2 text-xs">
           <span className={clsx("h-2 w-2 rounded-full", running && "live-dot")}
             style={{ background: running ? "var(--agent)" : lane.status === "failed" ? "var(--danger)" : "var(--muted)" }} />
-          <span className="font-medium text-text">Universe {lane.slot + 1}</span>
+          <span className="font-medium text-text">Agent {lane.slot + 1}</span>
           <span className="text-muted">·</span>
           <span className="mono text-agent">{lane.provider}</span>
           <span className="mono text-faint truncate">{lane.model}</span>
           <span className="ml-auto mono text-faint">{lane.tokens ? `${lane.tokens.toLocaleString()} tok` : ""}</span>
+        </div>
+        <div className={clsx("flightpath mt-2", running && "cruising")} aria-hidden>
+          <span className="plane-dot"
+            style={{ left: running ? undefined : lane.status === "idle" ? "0%" : "calc(100% - 14px)" }}>
+            <PlaneIcon className="h-3.5 w-3.5" color={inWinner ? "var(--commit)" : lane.status === "failed" ? "var(--danger)" : "var(--agent)"} />
+          </span>
         </div>
         <div className="mt-2 space-y-1 max-h-[96px] overflow-y-auto scroll-thin pr-1">
           <AnimatePresence initial={false}>
@@ -146,6 +154,81 @@ function Gate({ decision, status }: { decision: Decision | null; status: string 
   );
 }
 
+/** What the change does to money and the reservation, read from the structural diff. */
+function effects(diff: EntityDiff[]) {
+  let cancelled = false, refund = 0, compensation = 0;
+  for (const d of diff) {
+    for (const c of d.changes) {
+      if (d.kind === "reservation" && c.path === "/status" && c.after === "cancelled") cancelled = true;
+      if (d.kind === "reservation" && /^\/payment_history\/\d+$/.test(c.path) && c.op === "add") {
+        const amt = Number((c.after as { amount?: number })?.amount ?? 0);
+        if (amt < 0) refund += -amt;
+      }
+      if (d.kind === "user" && c.path.startsWith("/payments/certificate_") && c.op === "add")
+        compensation += Number((c.after as { amount?: number })?.amount ?? 0);
+    }
+  }
+  return { cancelled, refund, compensation };
+}
+
+/** The boarding pass for the reservation this ticket touches, stamped with the gate's verdict. */
+function OutcomePass({ ticket }: { ticket: Ticket }) {
+  const decision = ticket.decision;
+  const cluster = decision?.clusters.find((c) => c.fingerprint === decision.winner) ?? decision?.clusters.find((c) => c.kind === "change");
+  const diff = ticket.commit?.diff ?? cluster?.diff ?? [];
+  const resDiff = diff.find((d) => d.kind === "reservation");
+  const refIds = ((ticket.intake as { reference_ids?: string[] } | null)?.reference_ids ?? []).filter((r) => /^[A-Z0-9]{6}$/.test(r));
+  const resId = resDiff?.id ?? refIds[0] ?? null;
+  const [doc, setDoc] = useState<Record<string, any> | null>(null);
+  useEffect(() => {
+    if (!resId) { setDoc(null); return; }
+    let alive = true;
+    api<{ doc: Record<string, any> }>(`/api/entities/reservation/${encodeURIComponent(resId)}?domain=airline`)
+      .then((e) => alive && setDoc(e.doc)).catch(() => alive && setDoc(null));
+    return () => { alive = false; };
+  }, [resId, ticket.status]);
+
+  // A reservation booked by this ticket exists only in the diff until it is committed.
+  const created = resDiff?.changes.find((c) => c.path === "" && c.op === "add")?.after as Record<string, any> | undefined;
+  const data = passFromReservation(doc ?? created ?? null, resId ?? "—");
+  const fx = effects(diff);
+  const failedInv = (decision?.invariants ?? []).filter((i) => !i.passed).map((i) => i.code);
+
+  let stamp: Stamp | null = null;
+  let refund: Refund | null = null;
+  const running = ["queued", "running"].includes(ticket.status) && !decision;
+  const s = ticket.status;
+  if (s === "waiting_quota") stamp = { kind: "held", title: "DELAYED", sub: "MODEL QUOTA · AUTO-RESUME" };
+  else if (s === "failed") stamp = { kind: "declined", title: "GROUNDED", sub: "PIPELINE ERROR" };
+  else if (s === "rejected") stamp = { kind: "declined", title: "REJECTED", sub: "BY OPERATOR" };
+  else if (s === "committed" || s === "approved") {
+    if (fx.cancelled) stamp = { kind: "cancelled", title: "CANCELLED", sub: fx.refund ? "REFUND ISSUED" : "NO REFUND DUE" };
+    else if (fx.compensation) stamp = { kind: "approved", title: "COMPENSATED", sub: `CERTIFICATE $${fx.compensation}` };
+    else if (created) stamp = { kind: "approved", title: "BOOKED", sub: "NEW RESERVATION" };
+    else stamp = { kind: "approved", title: "APPROVED", sub: "CHANGE COMMITTED" };
+    if (fx.refund) refund = { amount: fx.refund, ok: true };
+  } else if (decision?.outcome === "blocked") {
+    stamp = { kind: "declined", title: fx.refund ? "REFUND DECLINED" : "DECLINED", sub: `POLICY · ${failedInv.join(" · ") || "INVARIANT"}` };
+    if (fx.refund) refund = { amount: fx.refund, ok: false };
+  } else if (s === "no_change" || decision?.outcome === "no_action") stamp = { kind: "nochange", title: "NO CHANGE", sub: "NOTHING TO DO UNDER POLICY" };
+  else if (s === "needs_review") stamp = decision?.outcome === "approval_required"
+    ? { kind: "held", title: "HELD AT GATE", sub: "HIGH VALUE · NEEDS APPROVAL" }
+    : { kind: "held", title: "HELD AT GATE", sub: "AGENTS DISAGREE" };
+
+  if (!resId && !created) {
+    return (
+      <div className="panel p-4 h-full grid place-items-center text-center text-sm text-muted">
+        <div>
+          <PlaneIcon className="h-8 w-8 mx-auto mb-2 opacity-60" color="var(--info)" />
+          {running ? "Agents are looking up the booking…" : stamp ? <span className="font-semibold tracking-[0.14em]">{stamp.title}</span> : "No reservation on this ticket"}
+          {stamp?.sub && <div className="text-xs text-faint mt-1">{stamp.sub}</div>}
+        </div>
+      </div>
+    );
+  }
+  return <BoardingPass data={data} scanning={running} stamp={stamp} refund={refund} />;
+}
+
 /** Connectors from base state to each universe, and from each universe to the gate. */
 function Wires({ lanes, winner, decided }: { lanes: Lane[]; winner: string | null; decided: boolean }) {
   const n = lanes.length || 3;
@@ -168,13 +251,13 @@ function Wires({ lanes, winner, decided }: { lanes: Lane[]; winner: string | nul
   );
 }
 
-function DiffTable({ diff, domain = "retail" }: { diff: EntityDiff[]; domain?: string }) {
+function DiffTable({ diff }: { diff: EntityDiff[] }) {
   if (!diff.length) return <div className="text-sm text-muted">No state change.</div>;
   return (
     <div className="space-y-3">
       {diff.map((d) => (
         <div key={`${d.kind}:${d.id}`}>
-          <Link href={`/state/?d=${domain}&kind=${d.kind}&id=${encodeURIComponent(d.id)}`} className="text-xs mono text-agent hover:underline">
+          <Link href={`/state/?kind=${d.kind}&id=${encodeURIComponent(d.id)}`} className="text-xs mono text-agent hover:underline">
             {d.kind} {d.id}
           </Link>
           <div className="mt-1 rounded-lg border border-line overflow-hidden">
@@ -293,6 +376,7 @@ export function TicketView({ id }: { id: string }) {
 
   return (
     <div className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px] items-stretch">
       <div className="panel p-4">
         <div className="flex items-start gap-4">
           <div className="flex-1 min-w-0">
@@ -305,7 +389,7 @@ export function TicketView({ id }: { id: string }) {
             <p className="mt-2 text-[15px] leading-relaxed whitespace-pre-wrap">{ticket.text}</p>
           </div>
         </div>
-        <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs [&>*]:min-w-0">
           <div className="rounded-lg bg-panel-2 px-3 py-2">
             <div className="text-faint">Intake {intake?.meta?.provider ? `· ${intake.meta.provider}` : ""}</div>
             <div className="text-text mt-0.5">{intake?.summary ?? "…"}</div>
@@ -321,8 +405,10 @@ export function TicketView({ id }: { id: string }) {
           </div>
         </div>
       </div>
+      <div className="pb-10 lg:pb-0"><OutcomePass ticket={ticket} /></div>
+      </div>
 
-      <div className="relative grid grid-cols-[92px_1fr_280px] gap-x-6">
+      <div className="relative grid grid-cols-[92px_minmax(0,1fr)_280px] gap-x-6">
         <div className="relative z-10 flex items-center">
           <div className="panel p-3 w-full text-center">
             <div className="text-[10px] uppercase tracking-[0.14em] text-faint">Base state</div>
@@ -343,7 +429,7 @@ export function TicketView({ id }: { id: string }) {
         api<Ticket>(`/api/tickets/${id}`).then(setTicket)} />}
 
       {decision && decision.clusters.length > 0 && (
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-4">
           <div className="panel p-4">
             <div className="flex items-center gap-3 mb-3">
               <div className="text-xs uppercase tracking-[0.14em] text-faint">Proposed state change</div>
@@ -358,7 +444,7 @@ export function TicketView({ id }: { id: string }) {
             </div>
             {shown && (
               <>
-                <DiffTable diff={shown.diff} domain={ticket?.domain} />
+                <DiffTable diff={shown.diff} />
                 {shown.plan.length > 0 && (
                   <div className="mt-4">
                     <div className="text-xs text-faint mb-1">Plan that produced it (executed in the sandbox fork)</div>

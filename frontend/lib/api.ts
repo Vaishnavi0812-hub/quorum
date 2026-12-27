@@ -51,22 +51,6 @@ export type DomainInfo = {
   invariants: { code: string; title: string }[];
 };
 
-export const DOMAINS: { name: string; title: string; hint: string }[] = [
-  { name: "retail", title: "Retail", hint: "Orders, returns, exchanges. Identify by email, or name + zip." },
-  { name: "airline", title: "Airline", hint: "Bookings, flight changes, cancellations, compensation. Identify by user id." },
-];
-
-/** Selected business domain, remembered per browser and shareable through ?d=. */
-export function useDomain(): [string, (d: string) => void] {
-  const [domain, set] = useState("retail");
-  useEffect(() => {
-    const q = new URLSearchParams(window.location.search).get("d");
-    const saved = q ?? localStorage.getItem("quorum.domain");
-    if (saved && DOMAINS.some((d) => d.name === saved)) set(saved);
-  }, []);
-  const choose = (d: string) => { set(d); localStorage.setItem("quorum.domain", d); };
-  return [domain, choose];
-}
 export type QEvent = { seq: number; ticket_id: string; ts: number; type: string; payload: any };
 
 export class ApiError extends Error {

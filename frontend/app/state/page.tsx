@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { BoardingPass, passFromReservation } from "@/components/BoardingPass";
 import { Shell } from "@/components/Shell";
-import { ago, api, DOMAINS, DomainInfo, useDomain, usePoll } from "@/lib/api";
+import { ago, api, DomainInfo, usePoll } from "@/lib/api";
 
 type Entity = {
   kind: string; id: string; version: number; doc: Record<string, unknown>;
@@ -11,7 +12,7 @@ type Entity = {
 };
 
 export default function StatePage() {
-  const [domain, setDomain] = useDomain();
+  const domain = "airline";
   const { data: domains } = usePoll<DomainInfo[]>("/api/domains", 3_600_000);
   const info = domains?.find((d) => d.name === domain);
   const kinds = info?.kinds ?? [];
@@ -27,12 +28,12 @@ export default function StatePage() {
   };
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    const d = q.get("d") ?? "retail", k = q.get("kind"), i = q.get("id");
-    if (k && i) { setDomain(d); setKind(k); setId(i); load(d, k, i); }
+    const d = q.get("d") ?? "airline", k = q.get("kind"), i = q.get("id");
+    if (k && i) { setKind(k); setId(i); load(d, k, i); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {  // keep the kind valid for the selected domain
-    if (kinds.length && !kinds.includes(kind)) setKind(kinds[1] ?? kinds[0]);
+    if (kinds.length && !kinds.includes(kind)) setKind("reservation");
   }, [kinds, kind]);
 
   return (
@@ -40,10 +41,6 @@ export default function StatePage() {
       <h1 className="text-2xl font-semibold tracking-tight">Committed state</h1>
       <p className="text-sm text-muted mt-1">The system of record. Entities change only through validated commits; every version bump links to the ticket that caused it.</p>
       <form className="mt-5 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); load(domain, kind, id); }}>
-        <select value={domain} onChange={(e) => { setDomain(e.target.value); setEntity(null); setErr(null); }}
-          aria-label="Domain" className="bg-panel-2 border border-line rounded-lg px-3 py-2 text-sm">
-          {DOMAINS.map((d) => <option key={d.name} value={d.name}>{d.title}</option>)}
-        </select>
         <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Entity kind"
           className="bg-panel-2 border border-line rounded-lg px-3 py-2 text-sm">
           {kinds.map((k) => <option key={k} value={k}>{k}</option>)}
@@ -54,21 +51,27 @@ export default function StatePage() {
       </form>
       {err && <div className="mt-4 text-sm text-danger">{err}</div>}
       {entity && (
-        <div className="mt-5 grid lg:grid-cols-[1fr_320px] gap-4">
+        <div className="mt-5 grid lg:grid-cols-[minmax(0,1fr)_360px] gap-4">
           <div className="panel p-4">
             <div className="flex items-center gap-2 text-sm"><span className="mono text-agent">{entity.kind} {entity.id}</span>
               <span className="ml-auto mono text-xs text-muted">version {entity.version}</span></div>
             <pre className="mt-3 text-[12px] mono text-muted overflow-auto scroll-thin max-h-[600px]">{JSON.stringify(entity.doc, null, 2)}</pre>
           </div>
+          <div className="space-y-4">
+          {entity.kind === "reservation" && (
+            <BoardingPass data={passFromReservation(entity.doc as Record<string, any>, entity.id)}
+              stamp={(entity.doc as { status?: string }).status === "cancelled" ? { kind: "cancelled", title: "CANCELLED" } : null} />
+          )}
           <div className="panel p-4">
             <div className="text-xs uppercase tracking-[0.14em] text-faint mb-2">Commit history</div>
             {!entity.commits.length && <div className="text-sm text-muted">Unchanged since seeding (v1).</div>}
             {entity.commits.map((c) => (
-              <Link key={c.id} href={`/console/?d=${domain}&id=${c.ticket_id}`} className="block rounded-lg px-2 py-2 hover:bg-panel-2">
+              <Link key={c.id} href={`/console/?id=${c.ticket_id}`} className="block rounded-lg px-2 py-2 hover:bg-panel-2">
                 <div className="text-sm">v{c.version} <span className="text-muted">by {c.actor}</span></div>
                 <div className="text-xs text-faint mono">{c.ticket_id} · {ago(c.committed_at)}</div>
               </Link>
             ))}
+          </div>
           </div>
         </div>
       )}

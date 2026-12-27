@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { api, Config, usePoll } from "@/lib/api";
+import { Sky } from "./Sky";
 
 const NAV = [
   { href: "/console/", label: "Console" },
@@ -13,12 +14,14 @@ const NAV = [
   { href: "/evaluation/", label: "Evaluation" },
 ];
 
+/** Three flight paths converging into one plane: independent agents, one agreed outcome. */
 export function Logo({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path d="M3 12h4M7 12c3-6 6-6 9-6M7 12h9M7 12c3 6 6 6 9 6" stroke="var(--agent)" strokeWidth="1.6" strokeLinecap="round" />
-      <circle cx="18.5" cy="12" r="2.6" fill="var(--commit)" />
-      <circle cx="3" cy="12" r="1.6" fill="var(--text)" />
+      <path d="M1.5 5C6 5 8 12 12 12M1.5 19C6 19 8 12 12 12M1.5 12H12" stroke="var(--info)" strokeWidth="1.4"
+        strokeLinecap="round" strokeDasharray="2 2.2" />
+      <path d="M12 11.2h8.6c1.3 0 2.4.4 2.4.8s-1.1.8-2.4.8H12zM16.6 11.2l-2.8-5h1.4l4.1 5zM16.6 12.8l-2.8 5h1.4l4.1-5zM12.6 11.2l-1.2-2.4h1l1.9 2.4zM12.6 12.8l-1.2 2.4h1l1.9-2.4z"
+        fill="var(--agent)" />
     </svg>
   );
 }
@@ -94,8 +97,8 @@ export function Shell({ children, wide = false }: { children: React.ReactNode; w
   const [signIn, setSignIn] = useState(false);
   return (
     <div className="relative min-h-screen flex flex-col">
-      <div className="aurora" aria-hidden><span /><span /><span /></div>
-      <header className="sticky top-0 z-40 border-b border-line bg-bg/75 backdrop-blur-md">
+      <Sky />
+      <header className="sticky top-0 z-40 border-b border-line bg-bg/60 backdrop-blur-md">
         <div className={clsx("mx-auto flex items-center gap-6 px-5 h-14", wide ? "max-w-[1600px]" : "max-w-6xl")}>
           <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
             <Logo /> Quorum
