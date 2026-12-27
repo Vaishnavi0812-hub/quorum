@@ -79,9 +79,12 @@ class ProviderConfig:
 PROVIDER_DEFAULTS = {
     "mistral": ("https://api.mistral.ai/v1", "mistral-medium-latest", 50),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash", 5),
-    "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", 25),
+    "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", 6),
     "openrouter": ("https://openrouter.ai/api/v1", "nvidia/nemotron-3.5-super-vl:free", 15),
+    # A second vendor's model on Groq's free tier (separate per-model limits), using the Groq key.
+    "qwen": ("https://api.groq.com/openai/v1", "qwen/qwen3.8-27b", 4),
 }
+KEY_FALLBACK = {"qwen": "GROQ_API_KEY"}
 
 
 OUTPUT_BUDGET = {"gemini": 8192, "openrouter": 8192, "mistral": 4096}
@@ -89,11 +92,12 @@ OUTPUT_BUDGET = {"gemini": 8192, "openrouter": 8192, "mistral": 4096}
 
 def providers_from_env() -> list[ProviderConfig]:
     out = []
-    order = os.environ.get("QUORUM_PROVIDER_ORDER", "groq,gemini,openrouter,mistral").split(",")
+    order = os.environ.get("QUORUM_PROVIDER_ORDER", "groq,openrouter,qwen,gemini,mistral").split(",")
     for name in [n.strip() for n in order if n.strip()]:
         if name not in PROVIDER_DEFAULTS:
             continue
-        key = os.environ.get(f"{name.upper()}_API_KEY", "").strip()
+        key = (os.environ.get(f"{name.upper()}_API_KEY", "").strip()
+               or os.environ.get(KEY_FALLBACK.get(name, ""), "").strip())
         if not key:
             continue
         base, model, rpm = PROVIDER_DEFAULTS[name]
