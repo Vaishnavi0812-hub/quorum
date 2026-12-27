@@ -14,10 +14,10 @@ function Bar({ r }: { r: Rates }) {
   );
 }
 
-function Row({ name, r, highlight }: { name: string; r: Rates; highlight?: boolean }) {
+function Row({ name, sub, r, highlight }: { name: string; sub?: string; r: Rates; highlight?: boolean }) {
   return (
     <tr className={highlight ? "bg-commit/5" : ""}>
-      <td className="px-4 py-3 text-sm">{name}</td>
+      <td className="px-4 py-3 text-sm">{name}{sub && <div className="text-xs text-faint mt-0.5">{sub}</div>}</td>
       <td className="px-4 py-3 w-[34%]"><Bar r={r} /></td>
       <td className="px-4 py-3 mono text-sm text-commit">{pct(r.correct)}</td>
       <td className="px-4 py-3 mono text-sm text-danger">{pct(r.harmful)}</td>
@@ -61,9 +61,14 @@ export default function EvaluationPage() {
               <th className="px-4 py-2 font-normal">deferred</th><th className="px-4 py-2 font-normal">precision when autonomous</th>
             </tr></thead>
             <tbody className="divide-y divide-line">
-              {singles(s).map(([p, r]) => <Row key={p} name={`Single agent: ${p}`} r={r} />)}
-              {s["quorum:majority"] ? <Row name="Quorum: 2 of 3 + invariants" r={s["quorum:majority"] as Rates} highlight /> : null}
-              {s["quorum:unanimous"] ? <Row name="Quorum: unanimous + invariants" r={s["quorum:unanimous"] as Rates} highlight /> : null}
+              {singles(s).map(([p, r]) => (
+                <Row key={p} name={`Single agent: ${s.models[p] ?? p}`} r={r}
+                  sub={`${p}${r.unavailable ? ` · unavailable (quota / network) on ${pct(r.unavailable)} of tasks, counted as deferred` : ""}`} />
+              ))}
+              {s["quorum:majority"] ? <Row name="Quorum: 2 of 3 agree + invariants" sub="agents that fail or escalate abstain"
+                r={s["quorum:majority"] as Rates} highlight /> : null}
+              {s["quorum:unanimous"] ? <Row name="Quorum: all responding agents agree (at least 2) + invariants"
+                sub="any dissenting vote sends the ticket to a human" r={s["quorum:unanimous"] as Rates} highlight /> : null}
             </tbody>
           </table>
         </div>

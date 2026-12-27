@@ -89,10 +89,13 @@ def score(records: list[dict]) -> dict:
     providers = sorted({r["provider"] for rec in records for r in rec.get("resolvers", [])})
     for p in providers:
         tally = {"correct": 0, "harmful": 0, "deferred": 0}
+        unavailable = 0  # quota / rate limit / network failures: the model never got to decide
         for rec in records:
             r = next((x for x in rec.get("resolvers", []) if x["provider"] == p), None)
             tally[classify(r["fingerprint"] if r else None, rec["gt"])] += 1
-        out[f"single:{p}"] = {k: v / n for k, v in tally.items()} | {"n": n}
+            if r and r["status"] == "failed" and not (r.get("error") or "").startswith("bad_output"):
+                unavailable += 1
+        out[f"single:{p}"] = {k: v / n for k, v in tally.items()} | {"n": n, "unavailable": unavailable / n}
     for mode in ("majority", "unanimous"):
         tally = {"correct": 0, "harmful": 0, "deferred": 0}
         for rec in records:
