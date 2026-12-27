@@ -1,0 +1,15 @@
+pyproject.toml
+quorum/__init__.py
+quorum/benchmark.py
+quorum/db.py
+quorum/store.py
+quorum.egg-info/PKG-INFO
+quorum.egg-info/SOURCES.txt
+quorum.egg-info/dependency_links.txt
+quorum.egg-info/requires.txt
+quorum.egg-info/top_level.txt
+quorum/domain/__init__.py
+quorum/domain/retail/__init__.py
+quorum/domain/retail/invariants.py
+quorum/domain/retail/tools.py
+tests/test_core.py
