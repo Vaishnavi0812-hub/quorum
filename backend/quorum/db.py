@@ -174,7 +174,10 @@ class Database:
                          "email": None, "name_zip": None})
         async with self.engine.begin() as conn:
             if reset:
-                for table in (entities, commits, precedents):
+                ids = sa.select(tickets.c.id).where(tickets.c.workspace == workspace)
+                await conn.execute(runs.delete().where(runs.c.ticket_id.in_(ids)))
+                await conn.execute(events.delete().where(events.c.ticket_id.in_(ids)))
+                for table in (entities, commits, precedents, tickets):
                     await conn.execute(table.delete().where(table.c.workspace == workspace))
             for i in range(0, len(rows), 500):
                 await conn.execute(entities.insert(), rows[i:i + 500])
