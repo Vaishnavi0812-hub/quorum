@@ -11,3 +11,4 @@ out/
 *.db
 .pytest_cache/
 *.egg-info/
+*.log

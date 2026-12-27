@@ -60,6 +60,13 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Quorum API", version="0.1.0", lifespan=lifespan)
 
+# The deployed UI is same-origin; CORS only matters for `next dev` against a local API.
+_cors = [o.strip() for o in os.environ.get("QUORUM_CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
+if _cors:
+    from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(CORSMiddleware, allow_origins=_cors, allow_methods=["*"],
+                       allow_headers=["*"], allow_credentials=False)
+
 
 # ---------------------------------------------------------------- guards
 
@@ -290,9 +297,22 @@ async def unhandled(request: Request, exc: Exception):
 if FRONTEND_DIR.exists():
     app.mount("/_next", StaticFiles(directory=FRONTEND_DIR / "_next"), name="next-assets")
 
-    @app.get("/{path:path}", include_in_schema=False)
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def spa(path: str):
-        for candidate in (FRONTEND_DIR / path, FRONTEND_DIR / f"{path}.html", FRONTEND_DIR / path / "index.html"):
+        if path == "api" or path.startswith("api/"):
+            return JSONResponse({"detail": "not found"}, status_code=404)
+        candidates = [FRONTEND_DIR / path, FRONTEND_DIR / f"{path}.html", FRONTEND_DIR / path / "index.html"]
+        head, _, name = path.rpartition("/")
+        if name.startswith("__next.") and name.endswith(".txt"):
+            # Client navigation asks for "__next.seg.__PAGE__.txt"; the export writes "__next.seg/__PAGE__.txt".
+            parts = name[:-4].split(".")
+            for k in range(2, len(parts)):
+                rel = ".".join(parts[:k]) + "/" + "/".join(parts[k:]) + ".txt"
+                candidates.append(FRONTEND_DIR / head / rel if head else FRONTEND_DIR / rel)
+        for candidate in candidates:
             if candidate.is_file() and FRONTEND_DIR in candidate.resolve().parents:
                 return FileResponse(candidate)
+        not_found = FRONTEND_DIR / "404.html"
+        if not_found.is_file():
+            return FileResponse(not_found, status_code=404)
         return FileResponse(FRONTEND_DIR / "index.html")

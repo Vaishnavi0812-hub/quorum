@@ -1,0 +1,27 @@
+# Render Blueprint: free web service. Persistent data lives in a free Neon Postgres
+# database (Render's free instances have an ephemeral filesystem and sleep when idle).
+services:
+  - type: web
+    name: quorum
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL          # Neon connection string (postgresql://...); asyncpg is selected automatically
+        sync: false
+      - key: QUORUM_SECRET         # signs operator session tokens
+        generateValue: true
+      - key: OPERATOR_ACCESS_CODE  # what judges type to sign in as an operator
+        sync: false
+      - key: MISTRAL_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: QUORUM_CORS_ORIGINS   # same-origin in production
+        value: ""

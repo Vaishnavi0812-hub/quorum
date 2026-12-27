@@ -1,11 +1,200 @@
 # Quorum
 
-**Autonomous back-office operations that only act when independent agents agree.**
+**Consensus-gated autonomy for back-office operations.** AI agents resolve operational tickets (refunds, exchanges, cancellations, address changes) end to end, and a change is committed to the system of record only when independent agents, running on different model providers in isolated sandboxes, converge on the *same state change* and that change passes deterministic business invariants. When they disagree, the field-level disagreement is shown to a human operator.
 
-Quorum resolves operational tickets end to end, such as refunds, exchanges, cancellations and address changes. Each ticket goes to several independent agents. Each agent runs on a different model provider and works in its own copy-on-write fork of the business database. Quorum compares the *state changes* the agents propose, not their prose. A change is committed atomically only when the agents converge on the same canonical change and that change passes deterministic policy invariants. If they disagree, the ticket goes to a human with the exact points of divergence highlighted, and the human's decision becomes precedent memory for future tickets.
+Built for the Zyrelyx Global AI Hackathon (December 2026). Everything runs on free model tiers.
 
-> Status: under active development for the Zyrelyx Global AI Hackathon (Dec 2026). See [docs/01-research-and-ideation.md](docs/01-research-and-ideation.md) for the research and the project-selection process.
+---
 
-## Third-party data
+## The problem
 
-`data/retail/` contains the retail domain database, policy and tasks from [τ²-bench](https://github.com/sierra-research/tau2-bench) by Sierra Research, used under the MIT License (see `data/retail/LICENSE-tau2-bench`). The data is synthetic. The Quorum implementation in this repository is original work written for the hackathon.
+Companies want agents that *do* back-office work instead of drafting replies, but a single agent with write access is unsafe:
+
+- On τ²-bench retail, success on a single attempt is far higher than success across 8 repeated attempts. The same agent, given the same ticket, often does something different ([τ²-bench](https://github.com/sierra-research/tau2-bench)).
+- Agents report success when the state change is wrong. A plausible transcript doesn't prove a correct effect.
+- So teams fall back to human approval of every action, which removes most of the value.
+
+What's missing is a **selective-autonomy** mechanism. The system should commit by itself exactly when it has strong evidence the change is right, and route everything else to a human. That routing should come with a precise reason, not a confidence score.
+
+## The idea
+
+> Compare agents by the **effect** they would have on the world, not by what they say.
+
+Each ticket is resolved by N=3 resolver agents. Each runs on a different provider (Mistral, Gemini, Groq/OpenRouter), in its own copy-on-write fork of the database. Each fork produces a **canonical state diff**. Diffs are fingerprinted (SHA-256 of sorted, normalized JSON), so two agents that took different routes to the same end state agree. A deterministic **arbiter** then:
+
+1. Clusters the forks by fingerprint and applies the quorum rule (k-of-n, majority or unanimous).
+2. Runs **net-effect invariants** on the winning diff:
+   - customer scope;
+   - immutable fields;
+   - legal status transitions;
+   - money conservation (refunds ≤ payments, gift-card balance moves exactly by its ledger);
+   - refund destination.
+
+   This catches a wrong change that every agent agrees on (correlated error).
+3. Applies a **risk tier**. Consensus on a change that moves more money than `QUORUM_AUTO_COMMIT_LIMIT` still requires a human.
+4. Commits with **serializable optimistic concurrency** (read-set and write-set versions re-validated in one transaction, ticket id as idempotency key), or escalates with a **field-level divergence report** such as "agent A refunds to the gift card, agents B and C to the original card".
+
+Operator approval is not a rubber stamp. The approved plan is re-executed against current state, and committed only if it reproduces the exact fingerprint the operator saw.
+
+## What is novel here (and what isn't)
+
+Self-consistency voting, multi-agent debate, sandboxed/transactional agent execution and runtime policy checks all exist. The papers and products we reviewed are in [docs/01-research-and-ideation.md](docs/01-research-and-ideation.md). As far as we found, existing work votes on *answers* or checks *individual actions*. Quorum's contribution is the combination:
+
+- **Agreement on canonicalized side effects** across heterogeneous providers. This is a correctness signal that does not depend on model self-reports.
+- **Deterministic net-effect invariants** as a backstop for correlated errors.
+- **Disagreement as the escalation interface.** The human sees exactly which fields the agents disagree on.
+- **Measured as selective autonomy.** We report precision-when-autonomous vs. deferral rate against single-agent baselines on the same runs, not just accuracy.
+
+## Architecture
+
+```
+ticket (untrusted text, Idempotency-Key)
+  │
+  ├─ Intake agent ─────────── 1 LLM call: identity + requests + manipulation flag
+  ├─ Authenticate ─────────── deterministic: email, or name+zip → exactly one customer
+  ├─ Precedent recall ─────── BM25 over past operator decisions (advisory)
+  │
+  ├─ Resolver A (provider 1) ┐  each: compact context → plan (JSON tool calls)
+  ├─ Resolver B (provider 2) ├→ executed all-or-nothing in its own fork
+  ├─ Resolver C (provider 3) ┘  tool rejection → rollback → revise (≤4 turns)
+  │
+  ├─ Arbiter (deterministic) ─ fingerprint clusters · quorum · invariants · risk tier
+  │
+  └─ commit (serializable OCC, exactly-once)  |  needs_review → operator
+                                                 approve (fingerprint-checked replay)
+                                                 / reject / override + note → precedent
+```
+
+| Layer | Implementation |
+|---|---|
+| Forks and diffs | [backend/quorum/store.py](backend/quorum/store.py): lazy copy-on-write `Fork` with read-set versions, `diff()` → canonical `EntityChange`s, `fingerprint()` |
+| Tools | [backend/quorum/domain/retail/tools.py](backend/quorum/domain/retail/tools.py): typed registry (READ/WRITE), argument validation, every call bound to the authenticated customer (`ScopeError`) |
+| Invariants | [backend/quorum/domain/retail/invariants.py](backend/quorum/domain/retail/invariants.py) |
+| Agents | [backend/quorum/agents.py](backend/quorum/agents.py): intake and plan-and-execute resolver, structured JSON outputs validated with pydantic plus one repair round |
+| Arbiter | [backend/quorum/arbiter.py](backend/quorum/arbiter.py) |
+| Orchestration | [backend/quorum/orchestrator.py](backend/quorum/orchestrator.py): worker pool, parallel resolvers, provider failover, stale-commit retry, crash recovery, operator decisions, event bus |
+| Model access | [backend/quorum/llm.py](backend/quorum/llm.py): one OpenAI-compatible client for all free providers; pacing, 429/quota parking, exponential backoff with jitter, distinct-provider assignment |
+| Persistence | [backend/quorum/db.py](backend/quorum/db.py): SQLAlchemy Core async; SQLite locally, Postgres in production; entities, tickets, runs, events, commits, precedents |
+| Memory | [backend/quorum/memory.py](backend/quorum/memory.py): BM25 precedent store per workspace |
+| API | [backend/quorum/api.py](backend/quorum/api.py): FastAPI, SSE event stream, signed operator sessions, per-IP rate limit; serves the UI |
+| UI | [frontend/](frontend/): Next.js static export, Tailwind, Motion. Live resolver lanes, fingerprint glyphs, diff tables, divergence review, state inspector |
+
+**Why multiple agents?** Agreement is evidence only when errors are independent. One model sampled three times shares its blind spots, so the resolvers use different vendors' models, isolated forks, and no shared scratchpad. The multi-agent structure *is* the verification mechanism; it is not there for decoration.
+
+**Why so few LLM calls?** Free tiers allow roughly 1 request/second and a few hundred to a thousand requests per day. A ticket costs about 4–7 calls in total. Authentication, context building, diffing, voting, invariants and commits are all deterministic code.
+
+### Reliability and security
+
+- **Crash safety.** Nothing is committed before the arbiter decides. Interrupted tickets are re-queued on startup. Commits are exactly-once per ticket.
+- **Concurrency.** Two tickets touching the same order cannot both commit against stale reads. The loser gets `StaleStateError` and is re-resolved on fresh state.
+- **Provider failure.** Rate limits and timeouts trigger backoff. Exhausted daily quotas park the provider, and a resolver fails over to another one. If no provider is available, the ticket waits (`waiting_quota`) instead of failing.
+- **Prompt injection.** Ticket text is delimited as data, and heuristic patterns plus the intake agent flag manipulation. A flagged ticket can never auto-commit, and scoped tools make cross-customer actions impossible regardless of the prompt.
+- **Least privilege.** Read tools are allowed only during lookups and write tools only inside plans. Unknown tools and malformed arguments are rejected before execution.
+- **Audit.** Every step is a persisted event. Commits record the actor (`quorum` or the operator name), versions and ticket.
+
+## Evaluation
+
+**Benchmark.** τ²-bench retail (Sierra Research, MIT licence) in *ticket mode*. Each task's customer information and request are sent verbatim as an asynchronous ticket, with no conversation. Tasks whose instructions are conditional on dialogue ("if the agent asks…") are excluded by a documented regex. That leaves 58 of 114 tasks (36 train / 22 test). Ground truth is the task's expected write actions replayed through our own tools, and a resolution is correct iff its fingerprint equals the ground-truth fingerprint.
+
+**Metrics** (single-agent baselines and Quorum are scored on the *same* resolver runs):
+
+- correct / harmful (committed a wrong change) / deferred to a human;
+- precision when autonomous;
+- authentication accuracy;
+- LLM calls, tokens and latency per ticket.
+
+**Results.** *Not yet run.* The harness needs free API keys (see Setup). Results appear on the deployed `/evaluation` page and in `backend/eval/results/` once measured. We do not publish numbers we have not measured.
+
+**Tests** (`pytest`, 19 tests, no API keys needed):
+
+- every one of the 114 τ²-bench ground-truth trajectories replays through our tools and passes all invariants (no false positives);
+- fork isolation and diff canonicalization;
+- OCC conflicts and idempotent commits;
+- quorum outcomes (unanimous, majority with dissent, three-way split), risk tier and injection blocking;
+- cross-customer scope blocking and unauthenticated tickets;
+- operator approval with fingerprint-checked replay;
+- provider quota failover, idempotent submission and benchmark scoring.
+
+The pipeline tests use a scripted model pool, so they verify orchestration rather than model quality.
+
+## Setup
+
+### Local
+
+Requirements: Python 3.11+, Node 20+.
+
+```bash
+# backend
+cd backend
+python -m venv .venv && . .venv/Scripts/activate   # Windows; on macOS/Linux: source .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env                                # add at least 2 free API keys
+pytest -q
+uvicorn quorum.api:app --port 8000
+
+# frontend (dev server on :3000 talking to the API on :8000)
+cd ../frontend
+npm install
+NEXT_PUBLIC_API_BASE=http://localhost:8000 npm run dev
+# or build the static UI once and let the API serve it at http://localhost:8000
+npm run build
+```
+
+### Docker
+
+```bash
+docker build -t quorum .
+docker run -p 8000:8000 --env-file backend/.env quorum
+```
+
+### Deploy (free)
+
+1. Create a free Postgres database on [Neon](https://neon.tech) and copy its connection string.
+2. On [Render](https://render.com), choose New → Blueprint and select this repository. `render.yaml` defines a free Docker web service.
+3. Set `DATABASE_URL`, `OPERATOR_ACCESS_CODE` and the provider keys. `QUORUM_SECRET` is generated.
+
+Free Render instances sleep after inactivity, so the first request takes up to about a minute. Queued tickets resume after a restart.
+
+### Environment variables
+
+See [backend/.env.example](backend/.env.example). The main ones are:
+
+- `MISTRAL_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`;
+- `DATABASE_URL`, `OPERATOR_ACCESS_CODE`, `QUORUM_SECRET`;
+- policy: `QUORUM_N`, `QUORUM_K`, `QUORUM_MODE`, `QUORUM_AUTO_COMMIT_LIMIT`.
+
+### Running the benchmark
+
+```bash
+cd backend
+python -m eval.run_eval --split train --limit 10   # quick check
+python -m eval.run_eval --split test               # held-out tasks; resumable
+```
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/health`, `/api/config` | providers, policy |
+| POST | `/api/tickets` | submit `{text}`; optional `Idempotency-Key` header |
+| GET | `/api/tickets`, `/api/tickets/{id}` | inbox, full ticket with runs, decision and commit |
+| GET | `/api/tickets/{id}/events` | Server-Sent Events trace (replays history, then live) |
+| POST | `/api/tickets/{id}/decision` | operator: approve fingerprint / reject / override (requires `x-operator-token`) |
+| POST | `/api/tickets/{id}/rerun` | operator: re-resolve |
+| POST | `/api/auth/login` | exchange the access code for an operator token |
+| GET | `/api/entities/{kind}/{id}` | committed state plus commit history |
+| GET | `/api/stats`, `/api/samples`, `/api/precedents`, `/api/eval` | dashboard data |
+
+## Limitations
+
+- The domain is τ²-bench's simulated retail store, not a live commerce backend. The tool and invariant layers are the integration points for a real system.
+- Ticket mode drops the conversational half of τ²-bench. Tickets needing clarification are expected to escalate, not to be answered.
+- Agreement across providers reduces but does not remove correlated errors; the invariants are the second line of defence. Free-tier models are weaker than frontier models, and rate limits make full evaluation runs slow.
+- The precedent memory is lexical (BM25), not semantic.
+
+## Credits
+
+- [τ²-bench](https://github.com/sierra-research/tau2-bench) (Sierra Research, MIT): retail database, tasks, policy and split in [data/retail/](data/retail/) (licence included). Our tools re-implement its retail semantics, with one deliberate fix to the per-variant price lookup in item modification.
+- Models are used through the providers' free tiers: Mistral, Google Gemini, Groq, OpenRouter.
+- FastAPI, SQLAlchemy, httpx, pydantic, Next.js, React, Tailwind CSS, Motion (all open source).
+- All application code, agent and orchestration logic, prompts and UI were written during the hackathon submission window.
