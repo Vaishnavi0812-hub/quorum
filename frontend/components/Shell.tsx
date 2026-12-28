@@ -10,8 +10,8 @@ import { Sky } from "./Sky";
 
 const NAV = [
   { href: "/trips/", label: "My trips", staff: false },
-  { href: "/console/", label: "Staff console", staff: true },
-  { href: "/state/", label: "Records", staff: true },
+  { href: "/console/", label: "Requests", staff: true },
+  { href: "/state/", label: "Lookup", staff: true },
 ];
 const isStaffPath = (p: string | null) => !!p && (p.startsWith("/console") || p.startsWith("/state"));
 
@@ -104,13 +104,13 @@ export function Shell({ children, wide = false }: { children: React.ReactNode; w
         <div className={clsx("mx-auto flex items-center gap-6 px-5 h-14", wide ? "max-w-[1600px]" : "max-w-6xl")}>
           <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
             <Logo /> Quorum
+            {staff && <span className="ml-1 rounded border border-review/60 px-1.5 py-0.5 text-[10px] uppercase tracking-[0.14em] text-review">Staff</span>}
           </Link>
           <nav className="flex items-center gap-1 text-sm">
-            {NAV.map((n, i) => {
+            {NAV.filter((n) => n.staff === staff).map((n) => {
               const active = path?.startsWith(n.href.replace(/\/$/, ""));
               return (
                 <span key={n.href} className="flex items-center">
-                {n.staff && !NAV[i - 1]?.staff && <span className="mx-2 h-4 w-px bg-line-2" aria-hidden />}
                 <Link href={n.href}
                   className={clsx("relative isolate px-3 py-1.5 rounded-md transition-colors", active ? "text-text" : "text-muted hover:text-text")}>
                   {active && (
@@ -125,7 +125,9 @@ export function Shell({ children, wide = false }: { children: React.ReactNode; w
           </nav>
           <div className="ml-auto flex items-center gap-5">
             {staff && <ProviderStrip config={config} />}
-            {!staff ? null : operator ? (
+            {!staff ? (
+              <Link href="/console/" className="text-xs text-muted hover:text-text">Airline staff →</Link>
+            ) : operator ? (
               <button className="text-xs text-muted hover:text-text" onClick={() => {
                 localStorage.removeItem("quorum.operator"); window.dispatchEvent(new Event("quorum-auth"));
               }}>

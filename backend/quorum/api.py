@@ -299,7 +299,8 @@ async def get_entity(kind: str, eid: str, domain: str = "airline"):
     key = f"{kind}:{eid}"
     return {"kind": kind, "id": eid, "version": row.version, "doc": json.loads(row.doc),
             "commits": [{"id": c["id"], "ticket_id": c["ticket_id"], "actor": c["actor"],
-                         "committed_at": c["committed_at"], "version": loads(c["versions"]).get(key)}
+                         "committed_at": c["committed_at"], "version": loads(c["versions"]).get(key),
+                         "diff": [d for d in (loads(c["diff"]) or []) if d["kind"] == kind and d["id"] == eid]}
                         for c in history if key in (loads(c["versions"]) or {})]}
 
 
