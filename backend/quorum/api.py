@@ -21,8 +21,7 @@ from pydantic import BaseModel, Field
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
-from quorum.accounts import (AccountError, AccountStore, Session, make_token, read_token,  # noqa: E402
-                             seed_demo_accounts, staff_code_ok)
+from quorum.accounts import DEMO_CUSTOMERS, Session, make_token, read_token, staff_password, staff_password_ok  # noqa: E402,E501
 from quorum.arbiter import QuorumPolicy  # noqa: E402
 from quorum.benchmark import load_tasks  # noqa: E402
 from quorum.db import commits, database_from_env, entities, events, loads, ticket_owners, tickets  # noqa: E402
@@ -42,7 +41,6 @@ EVAL_DIR = Path(__file__).resolve().parents[1] / "eval" / "results"
 class State:
     engines: dict[str, Engine]
     pool: LLMPool
-    accounts: AccountStore
     emails: dict[str, str]  # booking email -> airline customer id
 
     @property
@@ -86,9 +84,7 @@ async def lifespan(app: FastAPI):
         await engine.start()
         state.engines[name] = engine
     air = state.engines["airline"]
-    state.accounts = AccountStore(db)
     state.emails = {u["email"].strip().lower(): uid for uid, u in await air.repo.list_kind("user")}
-    await seed_demo_accounts(state.accounts, air.repo)
     yield
     for engine in state.engines.values():
         await engine.stop()
@@ -167,9 +163,9 @@ async def can_see_ticket(sess: Session, tid: str) -> None:
     if sess.role == "staff":
         return
     async with state.engine.db.engine.connect() as conn:
-        owner = (await conn.execute(sa.select(ticket_owners.c.account_id)
-                                    .where(ticket_owners.c.ticket_id == tid))).scalar_one_or_none()
-    if owner != sess.account_id:
+        row = (await conn.execute(sa.select(tickets.c.user_id, tickets.c.channel)
+                                  .where(tickets.c.id == tid))).first()
+    if not row or row.channel != "account" or row.user_id != sess.customer_id:
         raise HTTPException(404, "ticket not found")
 
 
@@ -182,19 +178,10 @@ class TicketIn(BaseModel):
     customer_id: str | None = Field(default=None, max_length=64)  # staff logging a request for a customer
 
 
-class SignupIn(BaseModel):
-    role: str = Field(pattern="^(customer|staff)$")
-    name: str = Field(default="", max_length=120)
-    email: str = Field(max_length=254)
-    password: str = Field(max_length=200)
-    staff_code: str = Field(default="", max_length=64)
-    remember: bool = False
-
-
 class LoginIn(BaseModel):
     role: str = Field(pattern="^(customer|staff)$")
-    email: str = Field(max_length=254)
-    password: str = Field(max_length=200)
+    email: str = Field(default="", max_length=254)     # travellers
+    password: str = Field(default="", max_length=200)  # staff
     remember: bool = False
 
 
@@ -235,40 +222,34 @@ def _session_out(acc: dict, remember: bool) -> dict:
             "account": {"name": acc["name"], "email": acc["email"], "role": acc["role"]}}
 
 
-@app.post("/api/auth/signup")
-async def signup(body: SignupIn, request: Request):
-    login_limiter.check(client_ip(request))
-    email = body.email.strip().lower()
-    try:
-        if body.role == "staff":
-            if not staff_code_ok(body.staff_code):
-                raise HTTPException(403, "That staff code is not correct. Ask your manager for the airline's staff code.")
-            acc = await state.accounts.create(email=email, name=body.name, password=body.password, role="staff")
-        else:
-            cid = state.emails.get(email)
-            if not cid:
-                raise HTTPException(400, "We couldn't find any bookings under this email. Use the email you booked with.")
-            if await state.accounts.by_customer(cid):
-                raise HTTPException(400, "This traveller already has an account. Log in instead.")
-            user, _ = await engine_for("airline").repo.get("user", cid)
-            name = body.name.strip() or f"{user['name']['first_name']} {user['name']['last_name']}"
-            acc = await state.accounts.create(email=email, name=name, password=body.password, role="customer",
-                                              customer_id=cid)
-    except AccountError as exc:
-        raise HTTPException(400, str(exc))
-    return _session_out(acc, body.remember)
-
-
 @app.post("/api/auth/login")
 async def login(body: LoginIn, request: Request):
     login_limiter.check(client_ip(request))
-    acc = await state.accounts.authenticate(body.email, body.password)
-    if not acc:
-        raise HTTPException(401, "That email and password don't match.")
-    if acc["role"] != body.role:
-        raise HTTPException(403, "This is an airline staff account. Use the staff login." if acc["role"] == "staff"
-                            else "This is a traveller account. Use the traveller login.")
+    if body.role == "staff":
+        if not staff_password():
+            raise HTTPException(503, "Staff sign-in isn't set up yet. Set STAFF_PASSWORD on the server.")
+        if not staff_password_ok(body.password):
+            raise HTTPException(401, "That password is not correct.")
+        acc = {"id": "staff", "role": "staff", "name": "Airline staff", "email": ""}
+    else:
+        cid = state.emails.get(body.email.strip().lower())
+        if not cid:
+            raise HTTPException(401, "We couldn't find any bookings under this email. Use the email you booked with.")
+        user, _ = await engine_for("airline").repo.get("user", cid)
+        acc = {"id": f"customer:{cid}", "role": "customer", "customer_id": cid,
+               "name": f"{user['name']['first_name']} {user['name']['last_name']}", "email": user["email"]}
     return _session_out(acc, body.remember)
+
+
+@app.get("/api/auth/demo")
+async def demo_travellers():
+    repo = engine_for("airline").repo
+    out = []
+    for cid in DEMO_CUSTOMERS:
+        user, _ = await repo.get("user", cid)
+        if user:
+            out.append({"name": f"{user['name']['first_name']} {user['name']['last_name']}", "email": user["email"]})
+    return out
 
 
 @app.get("/api/auth/me")
@@ -287,8 +268,7 @@ async def my_requests(sess: Session = Depends(customer)):
         rows = (await conn.execute(
             sa.select(tickets.c.id, tickets.c.text, tickets.c.status, tickets.c.user_id,
                       tickets.c.created_at, tickets.c.updated_at)
-            .join(ticket_owners, ticket_owners.c.ticket_id == tickets.c.id)
-            .where(ticket_owners.c.account_id == sess.account_id)
+            .where(tickets.c.user_id == sess.customer_id, tickets.c.channel == "account")
             .order_by(tickets.c.created_at.desc()).limit(100))).mappings().all()
     return [dict(r) for r in rows]
 

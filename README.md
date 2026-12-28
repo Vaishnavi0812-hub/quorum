@@ -39,13 +39,13 @@ Each ticket is resolved by N=3 resolver agents. Each runs a model from a differe
 
 ### Using it
 
-The app has two separate dashboards, each behind its own login. Anyone can create a traveller account with the email on their bookings; a staff account can only be created with the airline's staff code. "Remember me" keeps you signed in on that device for 30 days; otherwise the session ends after 12 hours or when the browser closes.
+The app has two separate dashboards. Travellers sign in with the email on their bookings, no password. Airline staff enter one shared staff password, set as `STAFF_PASSWORD` in the server's environment. "Remember me" keeps you signed in on that device for 30 days; otherwise the session ends after 12 hours or when the browser closes.
 
 **Travellers** log in to *My trips* and see their bookings as boarding passes, with live flight status, bags, insurance and payments. They tap what they need (cancel, change flights, add bags, change cabin, delayed or cancelled flight, or anything else in their own words) and follow the request on a tracker that explains each step in plain language. The result says exactly what changed and where the money went, for example "Refund of $1,574 to your gift card". If a specialist has to look at it, the tracker says why, and nothing on the booking changes until then. In our live tests, an added bag was confirmed in 12 seconds and an out-of-policy cancellation was explained and refused in 14 seconds.
 
 **Airline staff** log in to *Requests*: the queue, with the ones waiting for a decision first. Each request shows what the customer asked, what each assistant suggested in plain words, which airline rules passed, and what was sent to the customer. Staff approve one of the options, decline, or approve a rule-breaking change only with a written reason. They can also log a request on a customer's behalf (by email or customer ID) for phone and email contacts. *Lookup* finds any customer, booking or flight and shows trips, wallet, requests, seats and prices, and a plain-language history of every change with who made it. Customers can never open another customer's bookings or requests.
 
-**Demo accounts** (seeded at startup): travellers `isabella.muller7926@example.com`, `sophia.taylor4639@example.com`, `aarav.garcia6639@example.com`, `omar.davis7857@example.com`, `amelia.sanchez3631@example.com`, `aarav.ahmed6812@example.com`, `anya.garcia8816@example.com`, `sophia.silva5929@example.com`, `omar.rossi5980@example.com`, `ethan.martin2913@example.com` (password `Travel2026`); staff `priya.nair@quorumair.com`, `daniel.okafor@quorumair.com`, `lena.fischer@quorumair.com` (password `Staff2026`). The staff code is not published here; judges receive it with the submission.
+**Demo travellers** (shown on the sign-in page): `isabella.muller7926@example.com`, `sophia.taylor4639@example.com`, `aarav.garcia6639@example.com`, `omar.davis7857@example.com`, `amelia.sanchez3631@example.com`, `aarav.ahmed6812@example.com`, `anya.garcia8816@example.com`, `sophia.silva5929@example.com`, `omar.rossi5980@example.com`, `ethan.martin2913@example.com`. The staff password is not published here; judges receive it with the submission.
 
 **Early decision.** With a 2-of-3 majority, once two agents produce the same change, the third cannot alter the outcome, so it is stopped and the request is decided immediately. This roughly halves waiting time when one free model is slow. Unanimous mode always waits for every agent.
 
@@ -132,7 +132,7 @@ Airline tasks keep essential facts (which card, which flight) in their instructi
 
 **Results:** no held-out airline run has been completed yet, so no numbers are reported here. Raw records of every run go to [backend/eval/results/](backend/eval/results/). The policy layer is verified by tests (below) and by live tickets.
 
-**Tests** (`pytest`, 43 tests, no API keys needed):
+**Tests** (`pytest`, 41 tests, no API keys needed):
 
 - every one of the 50 τ²-bench airline ground-truth trajectories replays through our tools and passes all invariants (no false positives);
 - airline policy violations that the booking API itself accepts are blocked: cancellation outside the rules, invented compensation, basic economy flight changes, removed or unpaid bags;
@@ -142,7 +142,7 @@ Airline tasks keep essential facts (which card, which flight) in their instructi
 - quorum outcomes (unanimous, majority with dissent, three-way split), risk tier and injection blocking;
 - cross-customer scope blocking and unauthenticated tickets;
 - operator approval with fingerprint-checked replay;
-- accounts: salted password hashes, signed sessions that can't be forged or outlive their expiry, wrong staff code refused, each role locked to its own dashboard, customers limited to their own bookings and requests;
+- sign-in: the staff password comes only from the environment, a wrong one is refused, sessions can't be forged or outlive their expiry, each role is locked to its own dashboard, and travellers only see their own bookings and requests;
 - provider quota failover, idempotent submission and benchmark scoring;
 - early decision: a slow third agent is stopped once two agree, and is waited for when the first two disagree.
 
@@ -182,7 +182,7 @@ docker run -p 8000:8000 --env-file backend/.env quorum
 
 1. Create a free Postgres database on [Neon](https://neon.tech) and copy its connection string.
 2. On [Render](https://render.com), choose New → Blueprint and select this repository. `render.yaml` defines a free Docker web service.
-3. Set `DATABASE_URL` and the provider keys. `QUORUM_SECRET` is generated. Optionally set `STAFF_SIGNUP_CODE` to replace the built-in staff code.
+3. Set `DATABASE_URL`, `STAFF_PASSWORD` and the provider keys. `QUORUM_SECRET` is generated.
 
 Free Render instances sleep after inactivity, so the first request takes up to about a minute. Queued tickets resume after a restart.
 
@@ -191,7 +191,7 @@ Free Render instances sleep after inactivity, so the first request takes up to a
 See [backend/.env.example](backend/.env.example). The main ones are:
 
 - `GROQ_API_KEY` (gpt-oss and Qwen), `OPENROUTER_API_KEY` (Nemotron); optional `GEMINI_API_KEY` as a fallback. Mistral's API now requires pay-as-you-go billing, so leave `MISTRAL_API_KEY` empty for a zero-cost setup;
-- `DATABASE_URL`, `QUORUM_SECRET` (signs sessions), `STAFF_SIGNUP_CODE` (optional; replaces the built-in staff code);
+- `DATABASE_URL`, `STAFF_PASSWORD` (the one staff portal password), `QUORUM_SECRET` (signs sessions);
 - policy: `QUORUM_N`, `QUORUM_K`, `QUORUM_MODE`, `QUORUM_AUTO_COMMIT_LIMIT`, `QUORUM_EARLY_DECIDE`.
 
 ### Running the benchmark
@@ -207,7 +207,8 @@ python -m eval.run_eval --split test               # held-out tasks; resumable
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/health`, `/api/domains`, `/api/config?domain=` | providers, domains, policy |
-| POST | `/api/auth/signup`, `/api/auth/login` | create an account or log in (`role`, `email`, `password`, `remember`; staff signup needs `staff_code`) |
+| POST | `/api/auth/login` | traveller: `{role: "customer", email}`; staff: `{role: "staff", password}`; optional `remember` |
+| GET | `/api/auth/demo` | the demo travellers shown on the sign-in page |
 | GET | `/api/auth/me`, `/api/me/trips`, `/api/me/requests` | the signed-in traveller's account, trips and requests |
 | POST | `/api/tickets` | traveller: a request about their own trips; staff: on behalf of `customer_id` (ID or email). Optional `Idempotency-Key` header |
 | GET | `/api/tickets`, `/api/tickets/{id}` | inbox, full ticket with runs, decision and commit |

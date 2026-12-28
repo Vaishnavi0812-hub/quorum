@@ -84,10 +84,9 @@ function Portal({ role, title, text }: { role: Role; title: string; text: string
         {mine ? (
           <Link href={HOME[role]} className="btn-shine rounded-lg px-4 py-2 text-sm font-medium">Continue as {account!.name.split(" ")[0]}</Link>
         ) : (
-          <>
-            <Link href={`/account/?role=${role}`} className={clsx("rounded-lg px-4 py-2 text-sm font-medium", role === "customer" ? "btn-shine" : "border border-line-2 hover:border-agent")}>Log in</Link>
-            <Link href={`/account/?role=${role}&mode=signup`} className="rounded-lg px-4 py-2 text-sm text-muted hover:text-text">Create account</Link>
-          </>
+          <Link href={`/account/?role=${role}`} className={clsx("rounded-lg px-4 py-2 text-sm font-medium", role === "customer" ? "btn-shine" : "border border-line-2 hover:border-agent")}>
+            {role === "customer" ? "See my trips" : "Enter staff portal"}
+          </Link>
         )}
       </div>
     </div>
@@ -98,7 +97,7 @@ function Portals() {
   return (
     <div className="mt-8 grid sm:grid-cols-2 gap-3 max-w-2xl">
       <Portal role="customer" title="I'm travelling" text="See your trips, cancel or change flights, add bags and get help with delays." />
-      <Portal role="staff" title="I work at Quorum Air" text="Handle the requests that need a person and look up any booking. Staff code required." />
+      <Portal role="staff" title="I work at Quorum Air" text="Handle the requests that need a person and look up any booking. Staff password required." />
     </div>
   );
 }

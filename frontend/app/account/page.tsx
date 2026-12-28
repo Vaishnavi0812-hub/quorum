@@ -8,80 +8,54 @@ import { useEffect, useState } from "react";
 import { HOME, Shell } from "@/components/Shell";
 import { Account, api, rememberedEmail, Role, saveSession, useAccount } from "@/lib/api";
 
-const DEMO_TRAVELLERS: [string, string][] = [
-  ["Isabella Muller", "isabella.muller7926@example.com"], ["Sophia Taylor", "sophia.taylor4639@example.com"],
-  ["Aarav Garcia", "aarav.garcia6639@example.com"], ["Omar Davis", "omar.davis7857@example.com"],
-  ["Amelia Sanchez", "amelia.sanchez3631@example.com"], ["Aarav Ahmed", "aarav.ahmed6812@example.com"],
-  ["Anya Garcia", "anya.garcia8816@example.com"], ["Sophia Silva", "sophia.silva5929@example.com"],
-  ["Omar Rossi", "omar.rossi5980@example.com"], ["Ethan Martin", "ethan.martin2913@example.com"],
-];
-const DEMO_PASSWORD = "Travel2026";
-
-const COPY: Record<Role, { title: string; login: string; signup: string; blurb: string }> = {
+const COPY: Record<Role, { title: string; heading: string; blurb: string }> = {
   customer: {
-    title: "Travellers", login: "Log in to manage your trips", signup: "Create your traveller account",
-    blurb: "See your bookings, cancel or change flights, add bags and get help with delays.",
+    title: "Travellers", heading: "Manage your trips",
+    blurb: "Enter the email you booked with to see your bookings, cancel or change flights, add bags and get help with delays.",
   },
   staff: {
-    title: "Airline staff", login: "Staff log in", signup: "Create a staff account",
+    title: "Airline staff", heading: "Staff portal",
     blurb: "Review requests the assistants couldn't settle, approve large refunds and look up any booking.",
   },
 };
 
 const inputCls = "w-full bg-panel-2 border border-line rounded-lg px-3.5 py-2.5 outline-none focus:border-agent text-[15px]";
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <label className="block">
-      <div className="text-sm mb-1.5">{label}</div>
-      {children}
-      {hint && <div className="text-xs text-muted mt-1">{hint}</div>}
-    </label>
-  );
-}
-
 export default function AccountPage() {
   const router = useRouter();
   const { account, ready } = useAccount();
   const [role, setRole] = useState<Role>("customer");
-  const [mode, setMode] = useState<"login" | "signup">("login");
   const [next, setNext] = useState<string | null>(null);
-  const [f, setF] = useState({ name: "", email: "", password: "", code: "" });
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [demo, setDemo] = useState<{ name: string; email: string }[]>([]);
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    const r = (q.get("role") === "staff" ? "staff" : "customer") as Role;
-    setRole(r);
-    setMode(q.get("mode") === "signup" ? "signup" : "login");
+    setRole(q.get("role") === "staff" ? "staff" : "customer");
     setNext(q.get("next"));
-    const remembered = rememberedEmail(r);
-    setF((p) => ({ ...p, email: remembered }));
-    setRemember(remembered ? true : r === "customer");
+    setEmail(rememberedEmail("customer"));
+    api<{ name: string; email: string }[]>("/api/auth/demo").then(setDemo).catch(() => {});
   }, []);
 
-  const switchTo = (r: Role, m: "login" | "signup") => {
-    setRole(r); setMode(m); setErr(null);
-    setF({ name: "", email: rememberedEmail(r), password: "", code: "" });
-    window.history.replaceState(null, "", `/account/?role=${r}${m === "signup" ? "&mode=signup" : ""}`);
+  const switchTo = (r: Role) => {
+    setRole(r); setErr(null); setPassword("");
+    window.history.replaceState(null, "", `/account/?role=${r}`);
   };
-  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF((p) => ({ ...p, [k]: e.target.value }));
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true); setErr(null);
     try {
-      const body = mode === "login"
-        ? { role, email: f.email, password: f.password, remember }
-        : { role, name: f.name, email: f.email, password: f.password, staff_code: f.code, remember };
-      const r = await api<{ token: string; expires: number; account: Account }>(`/api/auth/${mode}`, { method: "POST", body: JSON.stringify(body) });
+      const body = role === "staff" ? { role, password, remember } : { role, email, remember };
+      const r = await api<{ token: string; expires: number; account: Account }>("/api/auth/login", { method: "POST", body: JSON.stringify(body) });
       saveSession(r, remember);
       const mine = role === "staff" ? ["/console", "/state"] : ["/trips"];
-      const dest = next && mine.some((p) => next.startsWith(p)) ? next : HOME[role];
-      router.replace(dest);
+      router.replace(next && mine.some((p) => next.startsWith(p)) ? next : HOME[role]);
     } catch (e) {
       setErr((e as Error).message);
       setBusy(false);
@@ -95,64 +69,57 @@ export default function AccountPage() {
         <div className="pt-4">
           <div className="inline-flex rounded-xl border border-line p-1 bg-panel/60">
             {(["customer", "staff"] as Role[]).map((r) => (
-              <button key={r} onClick={() => switchTo(r, mode)}
+              <button key={r} onClick={() => switchTo(r)}
                 className={clsx("relative isolate rounded-lg px-4 py-2 text-sm", role === r ? "text-text" : "text-muted hover:text-text")}>
                 {role === r && <motion.span layoutId="role-pill" className="absolute inset-0 -z-10 rounded-lg bg-panel-2 border border-line-2" />}
                 {COPY[r].title}
               </button>
             ))}
           </div>
-          <h1 className="mt-6 text-4xl font-semibold tracking-tight">{mode === "login" ? c.login : c.signup}</h1>
+          <h1 className="mt-6 text-4xl font-semibold tracking-tight">{c.heading}</h1>
           <p className="mt-3 text-lg text-muted max-w-md">{c.blurb}</p>
           {ready && account && (
             <div className="mt-6 panel p-4 text-sm">
-              You&apos;re logged in as <span className="font-medium">{account.name}</span>.{" "}
+              You&apos;re signed in as <span className="font-medium">{account.name}</span>.{" "}
               <Link href={HOME[account.role]} className="text-agent hover:underline">
-                Go to {account.role === "staff" ? "the staff dashboard" : "my trips"} →
+                Go to {account.role === "staff" ? "the staff portal" : "my trips"} →
               </Link>
             </div>
           )}
-          {role === "customer" && mode === "login" && (
+          {role === "customer" && demo.length > 0 && (
             <div className="mt-8">
-              <div className="text-sm text-muted">Demo travellers (password <span className="text-text font-medium">{DEMO_PASSWORD}</span>). Tap one to fill in the form.</div>
+              <div className="text-sm text-muted">Demo travellers. Tap one to fill in the email.</div>
               <div className="mt-3 grid sm:grid-cols-2 gap-2 max-w-lg">
-                {DEMO_TRAVELLERS.map(([name, email]) => (
-                  <button key={email} type="button" onClick={() => { setF((p) => ({ ...p, email, password: DEMO_PASSWORD })); setErr(null); }}
-                    className={clsx("panel text-left px-3 py-2 hover:border-agent/60", f.email === email && "border-agent/70")}>
-                    <div className="text-sm font-medium">{name}</div>
-                    <div className="text-[11px] text-muted truncate">{email}</div>
+                {demo.map((d) => (
+                  <button key={d.email} type="button" onClick={() => { setEmail(d.email); setErr(null); }}
+                    className={clsx("panel text-left px-3 py-2 hover:border-agent/60", email === d.email && "border-agent/70")}>
+                    <div className="text-sm font-medium">{d.name}</div>
+                    <div className="text-[11px] text-muted truncate">{d.email}</div>
                   </button>
                 ))}
               </div>
             </div>
           )}
-          {role === "staff" && (
-            <p className="mt-8 text-sm text-muted max-w-md">
-              Staff accounts can only be created with the airline&apos;s staff code. Ask your manager for it.
-            </p>
-          )}
         </div>
 
         <form onSubmit={submit} className="panel p-6 space-y-4">
-          {mode === "signup" && (
-            <Field label="Full name"><input className={inputCls} value={f.name} onChange={set("name")} autoComplete="name" required={role === "staff"} /></Field>
-          )}
-          <Field label="Email" hint={mode === "signup" && role === "customer" ? "Use the email you booked with, so we can find your trips." : undefined}>
-            <input className={inputCls} type="email" value={f.email} onChange={set("email")} autoComplete="email" required />
-          </Field>
-          <Field label="Password" hint={mode === "signup" ? "At least 8 characters, with letters and a number." : undefined}>
-            <div className="relative">
-              <input className={inputCls + " pr-16"} type={showPw ? "text" : "password"} value={f.password} onChange={set("password")}
-                autoComplete={mode === "login" ? "current-password" : "new-password"} required />
-              <button type="button" onClick={() => setShowPw(!showPw)} className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted hover:text-text">
-                {showPw ? "Hide" : "Show"}
-              </button>
-            </div>
-          </Field>
-          {mode === "signup" && role === "staff" && (
-            <Field label="Staff code" hint="Given to airline employees only. Without it, a staff account can't be created.">
-              <input className={inputCls + " uppercase tracking-widest"} value={f.code} onChange={set("code")} required autoComplete="off" placeholder="Staff code from your manager" />
-            </Field>
+          {role === "customer" ? (
+            <label className="block">
+              <div className="text-sm mb-1.5">Email you booked with</div>
+              <input className={inputCls} type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required />
+            </label>
+          ) : (
+            <label className="block">
+              <div className="text-sm mb-1.5">Staff password</div>
+              <div className="relative">
+                <input className={inputCls + " pr-16"} type={showPw ? "text" : "password"} value={password}
+                  onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required autoFocus />
+                <button type="button" onClick={() => setShowPw(!showPw)} className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted hover:text-text">
+                  {showPw ? "Hide" : "Show"}
+                </button>
+              </div>
+              <div className="text-xs text-muted mt-1">One password for all airline staff. Ask your manager if you don&apos;t have it.</div>
+            </label>
           )}
           <label className="flex items-center gap-2 text-sm select-none cursor-pointer">
             <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="h-4 w-4 accent-[var(--agent)]" />
@@ -160,15 +127,8 @@ export default function AccountPage() {
           </label>
           {err && <div className="rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-sm text-danger">{err}</div>}
           <button type="submit" disabled={busy} className="btn-shine w-full rounded-lg py-3 font-medium disabled:opacity-60">
-            {busy ? "Please wait…" : mode === "login" ? "Log in" : "Create account"}
+            {busy ? "Please wait…" : role === "staff" ? "Enter staff portal" : "See my trips"}
           </button>
-          <div className="text-sm text-muted text-center">
-            {mode === "login" ? (
-              <>New here? <button type="button" onClick={() => switchTo(role, "signup")} className="text-agent hover:underline">Create an account</button></>
-            ) : (
-              <>Already have an account? <button type="button" onClick={() => switchTo(role, "login")} className="text-agent hover:underline">Log in</button></>
-            )}
-          </div>
         </form>
       </div>
     </Shell>

@@ -77,7 +77,7 @@ export function Shell({ children, role, wide = false }: { children: React.ReactN
                   className="rounded-md border border-line-2 px-3 py-1 text-xs hover:border-agent">Log out</button>
               </>
             ) : ready && !path?.startsWith("/account") ? (
-              <Link href="/account/?role=customer" className="rounded-md border border-line-2 px-3 py-1 text-xs hover:border-agent">Log in</Link>
+              <Link href="/account/?role=customer" className="rounded-md border border-line-2 px-3 py-1 text-xs hover:border-agent">Sign in</Link>
             ) : null}
           </div>
         </div>
