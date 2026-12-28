@@ -7,7 +7,7 @@ import { BoardingPass, CITY, passFromReservation } from "@/components/BoardingPa
 import { plainChanges } from "@/components/Outcome";
 import { RequestsList } from "@/components/Requests";
 import { Shell } from "@/components/Shell";
-import { api, ApiError, EntityDiff, TicketRow, Traveller, usePoll } from "@/lib/api";
+import { api, ApiError, EntityDiff, ref, TicketRow, Traveller, usePoll } from "@/lib/api";
 
 type Commit = { id: string; ticket_id: string; actor: string; committed_at: number; version: number; diff: EntityDiff[] };
 type Entity = { kind: string; id: string; version: number; doc: Record<string, any>; commits: Commit[] };
@@ -40,23 +40,11 @@ function History({ commits, labels = {} }: { commits: Commit[]; labels?: Record<
                 <span>{c.actor === "quorum" ? "made automatically (assistants agreed)" : `approved by ${c.actor}`}</span>
               </div>
               {(lines.length ? lines.map((l) => l.text) : ["Record updated"]).map((t, i) => <div key={i}>{t}</div>)}
-              <Link href={`/console/?id=${c.ticket_id}`} className="text-xs text-agent hover:underline">request {c.ticket_id}</Link>
+              <Link href={`/console/?id=${c.ticket_id}`} className="text-xs text-agent hover:underline">View request {ref(c.ticket_id)}</Link>
             </li>
           );
         })}
       </ol>
-    </div>
-  );
-}
-
-function Raw({ entity }: { entity: Entity }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="panel p-4">
-      <button onClick={() => setOpen(!open)} className="text-xs text-muted hover:text-text">
-        {open ? "▾" : "▸"} Raw record (version {entity.version}, for audits)
-      </button>
-      {open && <pre className="mt-3 text-[12px] mono text-muted overflow-auto scroll-thin max-h-[480px]">{JSON.stringify(entity.doc, null, 2)}</pre>}
     </div>
   );
 }
@@ -112,10 +100,9 @@ function CustomerView({ entity, open }: { entity: Entity; open: (k: Kind, id: st
       <div className="space-y-4">
         <div>
           <div className="text-sm font-medium mb-2">Requests</div>
-          <RequestsList rows={reqs} />
+          <RequestsList rows={reqs} staff />
         </div>
         <History commits={entity.commits} labels={labels} />
-        <Raw entity={entity} />
       </div>
     </div>
   );
@@ -173,7 +160,6 @@ function BookingView({ entity, open }: { entity: Entity; open: (k: Kind, id: str
       <div className="space-y-4">
         <BoardingPass data={passFromReservation(r, entity.id)}
           stamp={r.status === "cancelled" ? { kind: "cancelled", title: "CANCELLED" } : null} />
-        <Raw entity={entity} />
       </div>
     </div>
   );
@@ -214,12 +200,11 @@ function FlightView({ entity }: { entity: Entity }) {
         </button>
       </div>
       <History commits={entity.commits} />
-      <Raw entity={entity} />
     </div>
   );
 }
 
-export default function LookupPage() {
+function Lookup() {
   const [q, setQ] = useState("");
   const [entity, setEntity] = useState<Entity | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -243,7 +228,7 @@ export default function LookupPage() {
   }, []);
 
   return (
-    <Shell>
+    <>
       <h1 className="text-2xl font-semibold tracking-tight">Lookup</h1>
       <p className="text-sm text-muted mt-1">Find a customer, a booking or a flight. Every change shows which request made it and who approved it.</p>
       <form className="mt-5 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (q.trim()) open(...detect(q)); }}>
@@ -265,6 +250,10 @@ export default function LookupPage() {
           </div>
         )}
       </div>
-    </Shell>
+    </>
   );
+}
+
+export default function LookupPage() {
+  return <Shell role="staff"><Lookup /></Shell>;
 }

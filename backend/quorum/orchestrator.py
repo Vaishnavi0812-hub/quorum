@@ -138,7 +138,9 @@ class Engine:
         out["commit"] = ({**dict(c), "diff": loads(c["diff"]), "versions": loads(c["versions"])} if c else None)
         return out
 
-    async def submit(self, text: str, idempotency_key: str | None = None, channel: str = "web") -> tuple[str, bool]:
+    async def submit(self, text: str, idempotency_key: str | None = None, channel: str = "web",
+                     user_id: str | None = None) -> tuple[str, bool]:
+        """Queue a ticket. `user_id` binds it to a signed-in customer: the request can then only act for them."""
         async with self.db.engine.begin() as conn:
             if idempotency_key:
                 existing = (await conn.execute(sa.select(tickets.c.id).where(
@@ -150,7 +152,7 @@ class Engine:
             now = time.time()
             await conn.execute(tickets.insert().values(
                 id=tid, workspace=self.workspace, idempotency_key=idempotency_key, text=text, channel=channel,
-                status="queued", attempts=0, created_at=now, updated_at=now))
+                status="queued", attempts=0, created_at=now, updated_at=now, user_id=user_id))
         await self.bus.publish(tid, "ticket.queued", {"channel": channel})
         await self.queue.put(tid)
         return tid, True
@@ -164,7 +166,7 @@ class Engine:
         await self._set(tid, status="running", attempts=attempts, error=None)
         await self.bus.publish(tid, "ticket.started", {"attempt": attempts})
         try:
-            await self._pipeline(tid, t["text"], attempts)
+            await self._pipeline(tid, t["text"], attempts, bound=t.get("user_id") if t.get("channel") in ("account", "staff") else None)
         except NoProviderAvailable as exc:
             await self._set(tid, status="waiting_quota", error=str(exc))
             await self.bus.publish(tid, "ticket.waiting_quota", {"error": str(exc)})
@@ -185,13 +187,22 @@ class Engine:
                     raise NoProviderAvailable(str(exc))
         raise NoProviderAvailable(f"intake failed on every provider: {last}")
 
-    async def _pipeline(self, tid: str, text: str, attempt: int) -> None:
+    async def _pipeline(self, tid: str, text: str, attempt: int, bound: str | None = None) -> None:
         await self.bus.publish(tid, "intake.started", None)
         intake, meta = await self._intake(tid, text)
         await self._set(tid, intake=dumps(intake.model_dump() | {"meta": meta}))
         await self.bus.publish(tid, "intake.done", intake.model_dump() | {"provider": meta["provider"]})
 
-        auth: AuthResult = await self.domain.authenticate(self.repo, intake)
+        if bound:
+            # The customer is already authenticated by their account sign-in. A request that names
+            # someone else is never acted on automatically.
+            named = (intake.user_id or "").strip().lower()
+            if named and named != bound:
+                auth = AuthResult(None, "account", "the request names a different customer than the signed-in account")
+            else:
+                auth = AuthResult(bound, "account", "signed-in customer account")
+        else:
+            auth = await self.domain.authenticate(self.repo, intake)
         await self.bus.publish(tid, "auth.done", auth.__dict__)
         if not auth.user_id:
             decision = {"outcome": "escalate", "reason": f"authentication failed: {auth.detail}", "clusters": [],

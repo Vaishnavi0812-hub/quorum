@@ -4,68 +4,18 @@ import clsx from "clsx";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { PlaneIcon } from "@/components/Aircraft";
 import { BoardingPass } from "@/components/BoardingPass";
 import { RequestsList } from "@/components/Requests";
 import { Shell } from "@/components/Shell";
 import {
-  api, ApiError, DemoTraveller, Traveller, TicketRow, Trip, usePoll, useTravellerId,
+  api, Traveller, TicketRow, Trip, usePoll,
 } from "@/lib/api";
 
 const MEMBER: Record<string, string> = { gold: "Gold member", silver: "Silver member", regular: "Member" };
 const cabin = (c: string) => c.replace("_", " ");
 const nice = (d: string | null) => d ? new Date(d + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) : "";
-
-// ------------------------------------------------------------------ sign in
-function SignInView({ onSignIn }: { onSignIn: (id: string) => void }) {
-  const { data: demo } = usePoll<DemoTraveller[]>("/api/travellers/demo", 3_600_000);
-  const [id, setId] = useState("");
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const go = async (uid: string) => {
-    setBusy(true); setErr(null);
-    try { await api<Traveller>(`/api/travellers/${encodeURIComponent(uid.trim())}`); onSignIn(uid.trim().toLowerCase()); }
-    catch (e) { setErr(e instanceof ApiError && e.status === 404 ? "We couldn't find that customer ID." : (e as Error).message); }
-    finally { setBusy(false); }
-  };
-  return (
-    <div className="max-w-3xl mx-auto pt-6">
-      <h1 className="text-4xl font-semibold tracking-tight">Manage your trips</h1>
-      <p className="mt-2 text-muted text-lg">Cancel, change, add bags or get help with a delayed flight. Most requests are handled while you wait.</p>
-      <form className="panel p-5 mt-8 flex flex-col sm:flex-row gap-3" onSubmit={(e) => { e.preventDefault(); if (id.trim()) go(id); }}>
-        <input value={id} onChange={(e) => setId(e.target.value)} placeholder="Your customer ID, e.g. isabella_muller_2311"
-          className="flex-1 bg-panel-2 border border-line rounded-lg px-4 py-3 outline-none focus:border-agent text-[15px]" />
-        <button disabled={busy || !id.trim()} className="btn-shine rounded-lg px-6 py-3 font-medium disabled:opacity-50">
-          {busy ? "Checking…" : "Continue"}
-        </button>
-      </form>
-      {err && <div className="mt-3 text-danger text-sm">{err}</div>}
-
-      <div className="mt-10">
-        <div className="text-sm text-muted">No account? Try it as one of our demo travellers. They are real customers from a demo airline&apos;s records.</div>
-        <div className="mt-4 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {(demo ?? Array.from({ length: 6 }).map(() => null)).map((t, i) => t ? (
-            <button key={t.user_id} onClick={() => go(t.user_id)} disabled={busy}
-              className="panel lift text-left p-4 hover:border-agent/60">
-              <div className="flex items-center gap-3">
-                <div className="h-10 w-10 rounded-full grid place-items-center font-semibold text-bg"
-                  style={{ background: t.membership === "gold" ? "var(--review)" : t.membership === "silver" ? "#c9d3e6" : "var(--info)" }}>
-                  {t.name.split(" ").map((w) => w[0]).join("")}
-                </div>
-                <div className="min-w-0">
-                  <div className="font-medium">{t.name}</div>
-                  <div className="text-xs text-muted">{MEMBER[t.membership] ?? t.membership}</div>
-                </div>
-              </div>
-              <div className="mt-3 text-xs text-muted">{t.upcoming} upcoming trip{t.upcoming > 1 ? "s" : ""} · next {t.next}</div>
-            </button>
-          ) : <div key={i} className="panel h-[104px] animate-pulse" />)}
-        </div>
-      </div>
-    </div>
-  );
-}
 
 // ------------------------------------------------------------------ trips
 function TripStatus({ trip }: { trip: Trip }) {
@@ -170,7 +120,7 @@ function TripPanel({ trip, onAction }: { trip: Trip; onAction: (a: Action) => vo
 // ------------------------------------------------------------------ request composer
 function compose(action: Action, trip: Trip, f: Record<string, string>, payLabel: (id: string) => string): string {
   const ref = `reservation ${trip.reservation_id} (${trip.origin} to ${trip.destination}, ${trip.first_date})`;
-  const pay = f.payment ? ` Use my ${payLabel(f.payment)} (payment method ${f.payment}) for any charge.` : "";
+  const pay = f.payment ? ` Use my ${payLabel(f.payment)} for any charge.` : "";
   switch (action) {
     case "cancel":
       return `Please cancel ${ref}. Reason: ${f.reason || "change of plans"}.${f.detail ? " " + f.detail : ""}`;
@@ -208,9 +158,10 @@ function Composer({ action, trip, me, onClose }: { action: Action; trip: Trip; m
   const send = async () => {
     setBusy(true); setErr(null);
     try {
-      const text = `${message.trim()} My customer ID is ${me.user_id}.`;
-      const r = await api<{ id: string }>("/api/tickets", { method: "POST", body: JSON.stringify({ text, domain: "airline" }),
-        headers: { "Idempotency-Key": `${me.user_id}-${trip.reservation_id}-${action}-${text.length}-${Math.floor(Date.now() / 60000)}` } });
+      const text = message.trim();
+      const r = await api<{ id: string }>("/api/tickets", {
+        method: "POST", body: JSON.stringify({ text, domain: "airline", payment_id: needsPay && f.payment ? f.payment : null }),
+        headers: { "Idempotency-Key": `${trip.reservation_id}-${action}-${text.length}-${Math.floor(Date.now() / 60000)}` } });
       router.push(`/trips/request/?id=${r.id}`);
     } catch (e) { setErr((e as Error).message); setBusy(false); }
   };
@@ -313,30 +264,25 @@ function Composer({ action, trip, me, onClose }: { action: Action; trip: Trip; m
 }
 
 // ------------------------------------------------------------------ page
-export default function TripsPage() {
-  const [uid, setUid, ready] = useTravellerId();
-  const { data: me, error } = usePoll<Traveller>(uid ? `/api/travellers/${uid}` : null, 20000);
-  const { data: requests } = usePoll<TicketRow[]>(uid ? `/api/tickets?domain=airline&limit=50&user_id=${uid}` : null, 5000);
+function Trips() {
+  const { data: me } = usePoll<Traveller>("/api/me/trips", 20000);
+  const { data: requests } = usePoll<TicketRow[]>("/api/me/requests", 5000);
   const [tab, setTab] = useState<"trips" | "requests">("trips");
   const [selected, setSelected] = useState<string | null>(null);
   const [action, setAction] = useState<Action | null>(null);
   const [showPast, setShowPast] = useState(false);
 
-  useEffect(() => { if (error && uid) setUid(null); }, [error]); // eslint-disable-line react-hooks/exhaustive-deps
   const upcoming = useMemo(() => me?.trips.filter((t) => t.status === "upcoming") ?? [], [me]);
   const past = useMemo(() => me?.trips.filter((t) => t.status !== "upcoming") ?? [], [me]);
   const trip = me?.trips.find((t) => t.reservation_id === selected) ?? upcoming[0] ?? past[0] ?? null;
   const active = (requests ?? []).filter((r) => ["queued", "running", "needs_review", "waiting_quota"].includes(r.status)).length;
 
-  if (!ready) return <Shell><div /></Shell>;
-  if (!uid) return <Shell><SignInView onSignIn={(id) => { setUid(id); setSelected(null); }} /></Shell>;
-
   return (
-    <Shell>
+    <>
       <div className="flex flex-wrap items-end gap-4">
         <div>
           <h1 className="text-3xl font-semibold tracking-tight">{me ? `Hi ${me.first_name}` : "Loading…"}</h1>
-          {me && <div className="text-sm text-muted mt-1">{MEMBER[me.membership] ?? me.membership} · customer ID <span className="mono">{me.user_id}</span></div>}
+          {me && <div className="text-sm text-muted mt-1">{MEMBER[me.membership] ?? me.membership}</div>}
         </div>
         <div className="ml-auto flex items-center gap-2">
           {(["trips", "requests"] as const).map((t) => (
@@ -346,7 +292,6 @@ export default function TripsPage() {
               {t === "requests" && active > 0 && <span className="ml-2 rounded-full bg-agent text-bg text-[11px] px-1.5">{active}</span>}
             </button>
           ))}
-          <button onClick={() => setUid(null)} className="text-xs text-muted hover:text-text ml-2">Sign out</button>
         </div>
       </div>
 
@@ -376,6 +321,10 @@ export default function TripsPage() {
         </div>
       )}
       <AnimatePresence>{action && trip && me && <Composer action={action} trip={trip} me={me} onClose={() => setAction(null)} />}</AnimatePresence>
-    </Shell>
+    </>
   );
+}
+
+export default function TripsPage() {
+  return <Shell role="customer"><Trips /></Shell>;
 }

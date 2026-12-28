@@ -4,10 +4,10 @@ import clsx from "clsx";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { OutcomePass, plainChanges } from "@/components/Outcome";
+import { humanize, OutcomePass, plainChanges } from "@/components/Outcome";
 import { requestTitle } from "@/components/Requests";
 import { Shell } from "@/components/Shell";
-import { api, CUSTOMER_STATUS, QEvent, Ticket, Traveller, useTicketEvents } from "@/lib/api";
+import { api, CUSTOMER_STATUS, QEvent, ref, Ticket, Traveller, useTicketEvents } from "@/lib/api";
 
 const TERMINAL = new Set(["committed", "no_change", "needs_review", "rejected", "failed"]);
 const REFRESH_ON = new Set(["intake.done", "auth.done", "arbiter.decided", "commit.done", "ticket.needs_review",
@@ -27,7 +27,7 @@ function useNow(active: boolean) {
 
 type Step = { key: string; title: string; detail?: React.ReactNode; at?: number; state: "done" | "active" | "todo" | "bad" };
 
-function steps(ticket: Ticket, events: QEvent[]): Step[] {
+function steps(ticket: Ticket, events: QEvent[], labels: Record<string, string>): Step[] {
   const last = (t: string) => [...events].reverse().find((e) => e.type === t);
   const intake = last("intake.done"), auth = last("auth.done"), assigned = last("resolvers.assigned"),
     decided = last("arbiter.decided");
@@ -40,7 +40,7 @@ function steps(ticket: Ticket, events: QEvent[]): Step[] {
   const s: Step[] = [
     { key: "received", title: "Request received", at: 0, state: "done" },
     { key: "understood", title: "Understood what you need", at: intake && intake.ts - t0,
-      detail: intake?.payload?.summary, state: intake ? "done" : "active" },
+      detail: intake?.payload?.summary ? humanize(intake.payload.summary, labels) : undefined, state: intake ? "done" : "active" },
     { key: "verified", title: auth && !auth.payload.user_id ? "We couldn't verify your account" : "Checked it's your booking",
       at: auth && auth.ts - t0, state: auth ? (auth.payload.user_id ? "done" : "bad") : intake ? "active" : "todo" },
   ];
@@ -110,7 +110,7 @@ function Result({ ticket, labels }: { ticket: Ticket; labels: Record<string, str
             </li>
           ))}
         </ul>
-        {ticket.reply && <Reply text={ticket.reply} />}
+        {ticket.reply && <Reply text={humanize(ticket.reply, labels)} />}
       </div>
     );
   }
@@ -119,7 +119,7 @@ function Result({ ticket, labels }: { ticket: Ticket; labels: Record<string, str
       <div className="panel p-5">
         <div className="text-info text-lg font-semibold">Here&apos;s our answer <span className="text-sm text-muted font-normal">({took})</span></div>
         <div className="text-sm text-muted mt-1">Nothing on your booking was changed.</div>
-        {ticket.reply && <Reply text={ticket.reply} />}
+        {ticket.reply && <Reply text={humanize(ticket.reply, labels)} />}
       </div>
     );
   }
@@ -193,18 +193,18 @@ export default function RequestPage() {
 
   useEffect(() => {
     if (!ticket?.user_id) return;
-    api<Traveller>(`/api/travellers/${ticket.user_id}`)
+    api<Traveller>("/api/me/trips")
       .then((t) => setLabels(Object.fromEntries(t.wallet.map((w) => [w.id, w.label])))).catch(() => {});
   }, [ticket?.user_id, ticket?.status]);
 
   const live = !!ticket && !TERMINAL.has(ticket.status);
   const now = useNow(live);
-  if (missing) return <Shell><div className="panel p-10 text-center text-muted">We couldn&apos;t find that request.</div></Shell>;
-  if (!ticket) return <Shell><div className="panel p-10 text-center text-muted">Loading your request…</div></Shell>;
+  if (missing) return <Shell role="customer"><div className="panel p-10 text-center text-muted">We couldn&apos;t find that request.</div></Shell>;
+  if (!ticket) return <Shell role="customer"><div className="panel p-10 text-center text-muted">Loading your request…</div></Shell>;
   const st = CUSTOMER_STATUS[ticket.status] ?? CUSTOMER_STATUS.queued;
 
   return (
-    <Shell>
+    <Shell role="customer">
       <Link href="/trips/" className="text-sm text-muted hover:text-text">← My trips</Link>
       <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,1fr)_400px] items-start">
         <div className="space-y-5">
@@ -215,10 +215,10 @@ export default function RequestPage() {
             </div>
             <p className="mt-3 text-[17px] leading-relaxed">&ldquo;{requestTitle(ticket.text, 600)}&rdquo;</p>
           </div>
-          <div className="panel p-5"><Timeline items={steps(ticket, events)} /></div>
+          <div className="panel p-5"><Timeline items={steps(ticket, events, labels)} /></div>
           <Result ticket={ticket} labels={labels} />
           <div className="text-xs text-faint">
-            Request {ticket.id} · <Link href={`/console/?id=${ticket.id}`} className="hover:text-muted underline-offset-2 hover:underline">staff view</Link>
+            Reference {ref(ticket.id)}
           </div>
         </div>
         <div className="lg:sticky lg:top-20"><OutcomePass ticket={ticket} /></div>

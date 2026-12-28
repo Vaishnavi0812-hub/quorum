@@ -57,19 +57,70 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-export function operatorToken(): string | null {
-  return typeof window === "undefined" ? null : localStorage.getItem("quorum.operator");
+// ---------------------------------------------------------------- sessions
+export type Role = "customer" | "staff";
+export type Account = { name: string; email: string; role: Role };
+type Stored = { token: string; expires: number; account: Account };
+const SESSION_KEY = "quorum.session";
+
+function readStored(): Stored | null {
+  if (typeof window === "undefined") return null;
+  const raw = localStorage.getItem(SESSION_KEY) ?? sessionStorage.getItem(SESSION_KEY);
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw) as Stored;
+    if (s.expires * 1000 < Date.now()) { clearSession(); return null; }
+    return s;
+  } catch { return null; }
 }
+
+export function sessionToken(): string | null { return readStored()?.token ?? null; }
+
+/** "Remember me" keeps the session for 30 days on this device; otherwise it ends when the browser closes. */
+export function saveSession(s: Stored, remember: boolean) {
+  clearSession();
+  (remember ? localStorage : sessionStorage).setItem(SESSION_KEY, JSON.stringify(s));
+  if (remember) localStorage.setItem(`quorum.email.${s.account.role}`, s.account.email);
+  else localStorage.removeItem(`quorum.email.${s.account.role}`);
+  window.dispatchEvent(new Event("quorum-auth"));
+}
+
+export function clearSession() {
+  localStorage.removeItem(SESSION_KEY);
+  sessionStorage.removeItem(SESSION_KEY);
+  window.dispatchEvent(new Event("quorum-auth"));
+}
+
+export function rememberedEmail(role: Role): string {
+  return typeof window === "undefined" ? "" : localStorage.getItem(`quorum.email.${role}`) ?? "";
+}
+
+/** The signed-in account, or null. `ready` is false until the browser storage has been read. */
+export function useAccount(): { account: Account | null; ready: boolean } {
+  const [account, setAccount] = useState<Account | null>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const load = () => { setAccount(readStored()?.account ?? null); setReady(true); };
+    load();
+    window.addEventListener("quorum-auth", load);
+    return () => window.removeEventListener("quorum-auth", load);
+  }, []);
+  return { account, ready };
+}
+
+/** Display form of a request reference. */
+export const ref = (id: string) => id.replace(/^tkt_/, "").slice(0, 8).toUpperCase();
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { "content-type": "application/json", ...(init.headers as Record<string, string>) };
-  const tok = operatorToken();
-  if (tok) headers["x-operator-token"] = tok;
+  const tok = sessionToken();
+  if (tok) headers["authorization"] = `Bearer ${tok}`;
   const res = await fetch(`${API}${path}`, { ...init, headers });
   if (!res.ok) {
     let msg = res.statusText;
     try { msg = (await res.json()).detail ?? msg; } catch { /* non-JSON error */ }
-    throw new ApiError(res.status, typeof msg === "string" ? msg : JSON.stringify(msg));
+    if (res.status === 401 && tok) clearSession();
+    throw new ApiError(res.status, typeof msg === "string" ? msg : "Something went wrong. Please try again.");
   }
   return res.json() as Promise<T>;
 }
@@ -98,7 +149,7 @@ export function useTicketEvents(id: string | null) {
   useEffect(() => {
     setEvents([]);
     if (!id) return;
-    const es = new EventSource(`${API}/api/tickets/${id}/events`);
+    const es = new EventSource(`${API}/api/tickets/${id}/events?token=${encodeURIComponent(sessionToken() ?? "")}`);
     es.onmessage = (m) => {
       const ev = JSON.parse(m.data) as QEvent;
       setEvents((prev) => (prev.some((p) => p.seq === ev.seq) ? prev : [...prev, ev]));
@@ -144,20 +195,6 @@ export type Traveller = {
   user_id: string; first_name: string; last_name: string; membership: string; today: string;
   wallet: { id: string; label: string; source: string }[]; trips: Trip[];
 };
-export type DemoTraveller = { user_id: string; name: string; membership: string; upcoming: number; next: string };
-
-const TRAVELLER_KEY = "quorum.traveller";
-export function useTravellerId(): [string | null, (id: string | null) => void, boolean] {
-  const [id, setId] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
-  useEffect(() => { setId(localStorage.getItem(TRAVELLER_KEY)); setReady(true); }, []);
-  const set = (v: string | null) => {
-    if (v) localStorage.setItem(TRAVELLER_KEY, v); else localStorage.removeItem(TRAVELLER_KEY);
-    setId(v);
-  };
-  return [id, set, ready];
-}
-
 /** Where the traveller stands, in plain words. */
 export const CUSTOMER_STATUS: Record<string, { label: string; color: string }> = {
   queued: { label: "Received", color: "var(--muted)" },

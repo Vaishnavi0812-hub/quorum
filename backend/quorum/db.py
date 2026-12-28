@@ -109,6 +109,25 @@ precedents = sa.Table(
     sa.Column("created_at", sa.Float, nullable=False),
 )
 
+# Sign-in accounts. A customer account is linked to the airline's customer record by email.
+accounts = sa.Table(
+    "accounts", metadata,
+    sa.Column("id", sa.String(40), primary_key=True),
+    sa.Column("email", sa.String(254), unique=True, nullable=False),
+    sa.Column("name", sa.String(120), nullable=False),
+    sa.Column("role", sa.String(16), nullable=False),  # customer | staff
+    sa.Column("password_hash", sa.String(200), nullable=False),
+    sa.Column("customer_id", sa.String(64), index=True),
+    sa.Column("created_at", sa.Float, nullable=False),
+)
+
+# Which signed-in account submitted a ticket (customers may only see their own).
+ticket_owners = sa.Table(
+    "ticket_owners", metadata,
+    sa.Column("ticket_id", sa.String(40), primary_key=True),
+    sa.Column("account_id", sa.String(40), index=True, nullable=False),
+)
+
 
 def dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), default=str)

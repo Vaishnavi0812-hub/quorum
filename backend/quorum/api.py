@@ -21,9 +21,11 @@ from pydantic import BaseModel, Field
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
+from quorum.accounts import (AccountError, AccountStore, Session, make_token, read_token,  # noqa: E402
+                             seed_demo_accounts, staff_code_ok)
 from quorum.arbiter import QuorumPolicy  # noqa: E402
 from quorum.benchmark import load_tasks  # noqa: E402
-from quorum.db import commits, database_from_env, entities, events, loads, tickets  # noqa: E402
+from quorum.db import commits, database_from_env, entities, events, loads, ticket_owners, tickets  # noqa: E402
 from quorum.domain import domains  # noqa: E402
 from quorum.domain.airline.traveller import traveller_view  # noqa: E402
 from quorum.store import EntityNotFound  # noqa: E402
@@ -33,7 +35,6 @@ from quorum.orchestrator import Engine  # noqa: E402
 # Each domain runs in its own workspace (its own data, tickets, commits and operator memory).
 WORKSPACES = {"airline": os.environ.get("QUORUM_WORKSPACE", "airline")}
 SECRET = os.environ.get("QUORUM_SECRET", "dev-secret-change-me")
-ACCESS_CODE = os.environ.get("OPERATOR_ACCESS_CODE", "quorum-demo")
 FRONTEND_DIR = Path(os.environ.get("QUORUM_FRONTEND_DIR", Path(__file__).resolve().parents[2] / "frontend" / "out"))
 EVAL_DIR = Path(__file__).resolve().parents[1] / "eval" / "results"
 
@@ -41,6 +42,8 @@ EVAL_DIR = Path(__file__).resolve().parents[1] / "eval" / "results"
 class State:
     engines: dict[str, Engine]
     pool: LLMPool
+    accounts: AccountStore
+    emails: dict[str, str]  # booking email -> airline customer id
 
     @property
     def engine(self) -> Engine:  # any engine: they share the database and the model pool
@@ -82,6 +85,10 @@ async def lifespan(app: FastAPI):
         engine = Engine(db, pool, dom, ws, policy, n_resolvers=int(os.environ.get("QUORUM_N", 3)), slots=slots)
         await engine.start()
         state.engines[name] = engine
+    air = state.engines["airline"]
+    state.accounts = AccountStore(db)
+    state.emails = {u["email"].strip().lower(): uid for uid, u in await air.repo.list_kind("user")}
+    await seed_demo_accounts(state.accounts, air.repo)
     yield
     for engine in state.engines.values():
         await engine.stop()
@@ -101,8 +108,8 @@ if _cors:
 # ---------------------------------------------------------------- guards
 
 class RateLimiter:
-    def __init__(self, limit: int, window_s: float):
-        self.limit, self.window = limit, window_s
+    def __init__(self, limit: int, window_s: float, message: str | None = None):
+        self.limit, self.window, self.message = limit, window_s, message
         self.hits: dict[str, deque] = defaultdict(deque)
 
     def check(self, key: str) -> None:
@@ -111,8 +118,8 @@ class RateLimiter:
         while q and now - q[0] > self.window:
             q.popleft()
         if len(q) >= self.limit:
-            raise HTTPException(429, f"rate limit: {self.limit} tickets per {int(self.window / 60)} min per client; "
-                                     "free model quotas are shared by everyone using the demo")
+            raise HTTPException(429, self.message or f"You've sent {self.limit} requests in the last "
+                                     f"{int(self.window / 60)} minutes. Please wait a few minutes and try again.")
         q.append(now)
 
 
@@ -124,17 +131,46 @@ def client_ip(request: Request) -> str:
     return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "unknown")
 
 
-def sign(name: str) -> str:
-    return hmac.new(SECRET.encode(), name.encode(), hashlib.sha256).hexdigest()[:32]
+login_limiter = RateLimiter(int(os.environ.get("QUORUM_LOGINS_PER_WINDOW", 20)), 600,
+                            "Too many sign-in attempts. Please wait 10 minutes and try again.")
 
 
-def operator(x_operator_token: str | None = Header(default=None)) -> str:
-    if not x_operator_token or "." not in x_operator_token:
-        raise HTTPException(401, "operator sign-in required")
-    name, sig = x_operator_token.rsplit(".", 1)
-    if not hmac.compare_digest(sig, sign(name)):
-        raise HTTPException(401, "invalid operator token")
-    return name
+def _token(request: Request) -> str | None:
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.query_params.get("token")  # EventSource cannot send headers
+
+
+def session(request: Request) -> Session:
+    sess = read_token(SECRET, _token(request))
+    if not sess:
+        raise HTTPException(401, "Please log in again.")
+    return sess
+
+
+def staff(request: Request) -> Session:
+    sess = session(request)
+    if sess.role != "staff":
+        raise HTTPException(403, "This page is for airline staff.")
+    return sess
+
+
+def customer(request: Request) -> Session:
+    sess = session(request)
+    if sess.role != "customer" or not sess.customer_id:
+        raise HTTPException(403, "This page is for travellers.")
+    return sess
+
+
+async def can_see_ticket(sess: Session, tid: str) -> None:
+    if sess.role == "staff":
+        return
+    async with state.engine.db.engine.connect() as conn:
+        owner = (await conn.execute(sa.select(ticket_owners.c.account_id)
+                                    .where(ticket_owners.c.ticket_id == tid))).scalar_one_or_none()
+    if owner != sess.account_id:
+        raise HTTPException(404, "ticket not found")
 
 
 # ---------------------------------------------------------------- models
@@ -142,11 +178,24 @@ def operator(x_operator_token: str | None = Header(default=None)) -> str:
 class TicketIn(BaseModel):
     text: str = Field(min_length=10, max_length=4000)
     domain: str = "airline"
+    payment_id: str | None = Field(default=None, max_length=64)
+    customer_id: str | None = Field(default=None, max_length=64)  # staff logging a request for a customer
+
+
+class SignupIn(BaseModel):
+    role: str = Field(pattern="^(customer|staff)$")
+    name: str = Field(default="", max_length=120)
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+    staff_code: str = Field(default="", max_length=64)
+    remember: bool = False
 
 
 class LoginIn(BaseModel):
-    name: str = Field(min_length=1, max_length=40)
-    code: str
+    role: str = Field(pattern="^(customer|staff)$")
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+    remember: bool = False
 
 
 class DecisionIn(BaseModel):
@@ -172,7 +221,7 @@ async def list_domains():
 
 
 @app.get("/api/config")
-async def config(domain: str = "airline"):
+async def config(domain: str = "airline", sess: Session = Depends(staff)):
     e = engine_for(domain)
     return {"domain": domain, "workspace": e.workspace, "resolvers": e.n, "policy": e.policy.__dict__,
             "providers": e.pool.status(),
@@ -180,26 +229,104 @@ async def config(domain: str = "airline"):
             "concurrency": e.concurrency}
 
 
+def _session_out(acc: dict, remember: bool) -> dict:
+    token, exp = make_token(SECRET, acc, remember)
+    return {"token": token, "expires": exp,
+            "account": {"name": acc["name"], "email": acc["email"], "role": acc["role"]}}
+
+
+@app.post("/api/auth/signup")
+async def signup(body: SignupIn, request: Request):
+    login_limiter.check(client_ip(request))
+    email = body.email.strip().lower()
+    try:
+        if body.role == "staff":
+            if not staff_code_ok(body.staff_code):
+                raise HTTPException(403, "That staff code is not correct. Ask your manager for the airline's staff code.")
+            acc = await state.accounts.create(email=email, name=body.name, password=body.password, role="staff")
+        else:
+            cid = state.emails.get(email)
+            if not cid:
+                raise HTTPException(400, "We couldn't find any bookings under this email. Use the email you booked with.")
+            if await state.accounts.by_customer(cid):
+                raise HTTPException(400, "This traveller already has an account. Log in instead.")
+            user, _ = await engine_for("airline").repo.get("user", cid)
+            name = body.name.strip() or f"{user['name']['first_name']} {user['name']['last_name']}"
+            acc = await state.accounts.create(email=email, name=name, password=body.password, role="customer",
+                                              customer_id=cid)
+    except AccountError as exc:
+        raise HTTPException(400, str(exc))
+    return _session_out(acc, body.remember)
+
+
 @app.post("/api/auth/login")
-async def login(body: LoginIn):
-    if not hmac.compare_digest(body.code, ACCESS_CODE):
-        raise HTTPException(401, "wrong access code")
-    name = "".join(ch for ch in body.name if ch.isalnum() or ch in "-_ ").strip() or "operator"
-    return {"token": f"{name}.{sign(name)}", "name": name}
+async def login(body: LoginIn, request: Request):
+    login_limiter.check(client_ip(request))
+    acc = await state.accounts.authenticate(body.email, body.password)
+    if not acc:
+        raise HTTPException(401, "That email and password don't match.")
+    if acc["role"] != body.role:
+        raise HTTPException(403, "This is an airline staff account. Use the staff login." if acc["role"] == "staff"
+                            else "This is a traveller account. Use the traveller login.")
+    return _session_out(acc, body.remember)
+
+
+@app.get("/api/auth/me")
+async def me(sess: Session = Depends(session)):
+    return {"name": sess.name, "email": sess.email, "role": sess.role, "expires": sess.expires}
+
+
+@app.get("/api/me/trips")
+async def my_trips(sess: Session = Depends(customer)):
+    return await traveller_view(engine_for("airline").repo, sess.customer_id)
+
+
+@app.get("/api/me/requests")
+async def my_requests(sess: Session = Depends(customer)):
+    async with state.engine.db.engine.connect() as conn:
+        rows = (await conn.execute(
+            sa.select(tickets.c.id, tickets.c.text, tickets.c.status, tickets.c.user_id,
+                      tickets.c.created_at, tickets.c.updated_at)
+            .join(ticket_owners, ticket_owners.c.ticket_id == tickets.c.id)
+            .where(ticket_owners.c.account_id == sess.account_id)
+            .order_by(tickets.c.created_at.desc()).limit(100))).mappings().all()
+    return [dict(r) for r in rows]
 
 
 @app.post("/api/tickets", status_code=202)
-async def create_ticket(body: TicketIn, request: Request, idempotency_key: str | None = Header(default=None)):
+async def create_ticket(body: TicketIn, request: Request, idempotency_key: str | None = Header(default=None),
+                        sess: Session = Depends(session)):
     engine = engine_for(body.domain)
     if not engine.pool.configured:
-        raise HTTPException(503, "no model provider is configured on this deployment (set a free API key)")
+        raise HTTPException(503, "Our assistants are offline right now. Please try again later.")
     ticket_limiter.check(client_ip(request))
-    tid, created = await engine.submit(body.text.strip(), idempotency_key)
+    if sess.role == "customer":
+        cid, channel = sess.customer_id, "account"
+    else:
+        cid, channel = (body.customer_id or "").strip().lower(), "staff"
+        cid = state.emails.get(cid, cid) if "@" in cid else cid
+        try:
+            await engine.repo.get("user", cid)
+        except EntityNotFound:
+            raise HTTPException(400, "We couldn't find that customer.")
+    if body.payment_id:
+        user, _ = await engine.repo.get("user", cid)
+        if body.payment_id not in user["payment_methods"]:
+            raise HTTPException(400, "That payment method isn't on this account.")
+    # Identifiers the assistants need, kept out of the customer's own words.
+    details = f"customer ID {cid}" + (f"; pay with payment method {body.payment_id}" if body.payment_id else "")
+    text = f"{body.text.strip()}\n\nAccount details: {details}."
+    key = f"{sess.account_id}:{idempotency_key}" if idempotency_key else None
+    tid, created = await engine.submit(text, key, channel=channel, user_id=cid)
+    if created:
+        async with engine.db.engine.begin() as conn:
+            await conn.execute(ticket_owners.insert().values(ticket_id=tid, account_id=sess.account_id))
     return {"id": tid, "created": created, "domain": body.domain}
 
 
 @app.get("/api/tickets")
-async def list_tickets(limit: int = 50, domain: str | None = None, user_id: str | None = None):
+async def list_tickets(limit: int = 50, domain: str | None = None, user_id: str | None = None,
+                       sess: Session = Depends(staff)):
     names = [domain] if domain else list(state.engines)
     by_ws = {engine_for(n).workspace: n for n in names}
     async with state.engine.db.engine.connect() as conn:
@@ -219,7 +346,8 @@ async def list_tickets(limit: int = 50, domain: str | None = None, user_id: str 
 
 
 @app.get("/api/tickets/{tid}")
-async def get_ticket(tid: str):
+async def get_ticket(tid: str, sess: Session = Depends(session)):
+    await can_see_ticket(sess, tid)
     engine = await engine_of_ticket(tid)
     t = await engine.get_ticket(tid)
     if not t:
@@ -230,6 +358,7 @@ async def get_ticket(tid: str):
 @app.get("/api/tickets/{tid}/events")
 async def ticket_events(tid: str, request: Request):
     """Server-sent events: full history first, then live updates."""
+    await can_see_ticket(session(request), tid)
     engine = await engine_of_ticket(tid)
     q = engine.bus.subscribe(tid)
 
@@ -260,7 +389,8 @@ async def ticket_events(tid: str, request: Request):
 
 
 @app.post("/api/tickets/{tid}/decision")
-async def decide_ticket(tid: str, body: DecisionIn, who: str = Depends(operator)):
+async def decide_ticket(tid: str, body: DecisionIn, sess: Session = Depends(staff)):
+    who = sess.name
     try:
         engine = await engine_of_ticket(tid)
         return await engine.operator_decide(tid, body.choice, body.note, who, body.override_invariants)
@@ -271,7 +401,7 @@ async def decide_ticket(tid: str, body: DecisionIn, who: str = Depends(operator)
 
 
 @app.post("/api/tickets/{tid}/rerun")
-async def rerun_ticket(tid: str, who: str = Depends(operator)):
+async def rerun_ticket(tid: str, sess: Session = Depends(staff)):
     engine = await engine_of_ticket(tid)
     t = await engine.get_ticket(tid)
     if not t:
@@ -283,8 +413,10 @@ async def rerun_ticket(tid: str, who: str = Depends(operator)):
 
 
 @app.get("/api/entities/{kind}/{eid:path}")
-async def get_entity(kind: str, eid: str, domain: str = "airline"):
+async def get_entity(kind: str, eid: str, domain: str = "airline", sess: Session = Depends(session)):
     engine = engine_for(domain)
+    if sess.role != "staff" and kind != "reservation":
+        raise HTTPException(403, "This page is for airline staff.")
     kinds = list(engine.domain.kinds.values())
     if kind not in kinds:
         raise HTTPException(400, f"kind must be one of {kinds}")
@@ -296,8 +428,14 @@ async def get_entity(kind: str, eid: str, domain: str = "airline"):
                                       .order_by(commits.c.committed_at.desc()).limit(300))).mappings().all()
     if not row:
         raise HTTPException(404, "not found")
+    doc = json.loads(row.doc)
+    if sess.role != "staff":
+        # A traveller may only see their own booking, and not its change history.
+        if doc.get("user_id") != sess.customer_id:
+            raise HTTPException(404, "not found")
+        return {"kind": kind, "id": eid, "version": row.version, "doc": doc, "commits": []}
     key = f"{kind}:{eid}"
-    return {"kind": kind, "id": eid, "version": row.version, "doc": json.loads(row.doc),
+    return {"kind": kind, "id": eid, "version": row.version, "doc": doc,
             "commits": [{"id": c["id"], "ticket_id": c["ticket_id"], "actor": c["actor"],
                          "committed_at": c["committed_at"], "version": loads(c["versions"]).get(key),
                          "diff": [d for d in (loads(c["diff"]) or []) if d["kind"] == kind and d["id"] == eid]}
@@ -305,7 +443,7 @@ async def get_entity(kind: str, eid: str, domain: str = "airline"):
 
 
 @app.get("/api/stats")
-async def stats(domain: str = "airline"):
+async def stats(domain: str = "airline", sess: Session = Depends(staff)):
     engine = engine_for(domain)
     async with engine.db.engine.connect() as conn:
         rows = (await conn.execute(sa.select(tickets.c.status, sa.func.count()).where(
@@ -316,33 +454,8 @@ async def stats(domain: str = "airline"):
 _samples: dict[str, list] = {}
 
 
-_demo_travellers: list[dict] = []
-
-
-@app.get("/api/travellers/demo")
-async def demo_travellers():
-    """Real customers from the airline dataset, for trying the traveller app without an account."""
-    if not _demo_travellers:
-        engine = engine_for("airline")
-        seen = []
-        for t in sorted(await load_tasks(domain="airline"), key=lambda t: t.split != "test"):
-            if t.user_id and t.user_id not in seen:
-                seen.append(t.user_id)
-        for uid in seen:
-            try:
-                v = await traveller_view(engine.repo, uid)
-            except EntityNotFound:
-                continue
-            upcoming = [t for t in v["trips"] if t["status"] == "upcoming"]
-            if upcoming:
-                _demo_travellers.append({"user_id": uid, "name": f"{v['first_name']} {v['last_name']}",
-                                         "membership": v["membership"], "upcoming": len(upcoming),
-                                         "next": f"{upcoming[0]['origin']} → {upcoming[0]['destination']}"})
-    return _demo_travellers
-
-
 @app.get("/api/travellers/{user_id}")
-async def get_traveller(user_id: str):
+async def get_traveller(user_id: str, sess: Session = Depends(staff)):
     try:
         return await traveller_view(engine_for("airline").repo, user_id.strip().lower())
     except EntityNotFound:
@@ -350,7 +463,7 @@ async def get_traveller(user_id: str):
 
 
 @app.get("/api/samples")
-async def samples(domain: str = "airline"):
+async def samples(domain: str = "airline", sess: Session = Depends(staff)):
     """Real benchmark tickets (tau2-bench, test split first) to try in the demo."""
     engine_for(domain)
     if domain not in _samples:
@@ -361,7 +474,7 @@ async def samples(domain: str = "airline"):
 
 
 @app.get("/api/precedents")
-async def list_precedents(domain: str = "airline"):
+async def list_precedents(domain: str = "airline", sess: Session = Depends(staff)):
     rows = await engine_for(domain).memory.all()
     return [{k: r[k] for k in ("id", "ticket_id", "summary", "decision", "note", "created_at")} for r in rows]
 
@@ -375,9 +488,10 @@ async def eval_results():
 
 
 @app.post("/api/admin/reset")
-async def reset(domain: str = "airline", who: str = Depends(operator)):
+async def reset(domain: str = "airline", sess: Session = Depends(staff)):
+    who = sess.name
     engine = engine_for(domain)
-    if any(t["status"] in ("running", "queued") for t in await list_tickets(200, domain)):
+    if any(t["status"] in ("running", "queued") for t in await list_tickets(200, domain, None, sess)):
         raise HTTPException(409, "tickets are in flight")
     await engine.db.seed(engine.workspace, engine.domain.data_dir / "db.json", engine.domain.kinds, reset=True)
     engine.index = await engine.domain.build_index(engine.repo)

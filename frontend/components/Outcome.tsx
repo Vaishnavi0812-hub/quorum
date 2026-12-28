@@ -128,3 +128,25 @@ export function plainChanges(diff: EntityDiff[], labels: Record<string, string> 
   }
   return out;
 }
+
+/** Replace payment-method ids in free text with their names ("Visa card ending 3014"). */
+export function humanize(text: string, labels: Record<string, string> = {}): string {
+  return text
+    .replace(/\b(credit_card|gift_card|certificate)_\d+\b/g, (id, kind: string) =>
+      labels[id] ?? (kind === "credit_card" ? "card" : kind === "gift_card" ? "gift card" : "travel certificate"))
+    .replace(/(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}):\d{2}/g, "$1 $2")
+    .replace(/\b[a-z]+_[a-z_]*[a-z]\b/g, (w) => w.replace(/_/g, " "))
+    .replace(/[`{}]/g, "");
+}
+
+/** The airline's rules, in the words staff use. */
+export const RULES: Record<string, string> = {
+  SCOPE: "Only this customer's own bookings are changed",
+  IMMUTABLE: "Route, trip type, insurance and passengers stay as booked, and payment records are never rewritten",
+  CANCEL: "Cancellation is allowed: booked in the last 24 hours, flight cancelled by the airline, business cabin, or insured",
+  CHANGE: "Flight change is allowed: not basic economy, same route, no cabin change after a flight has been flown",
+  BAGS: "Bags can only be added, and extra bags are charged correctly for the membership",
+  BOOKING: "New booking: up to 5 passengers and valid payment methods from the customer's wallet",
+  COMPENSATION: "Compensation only for eligible customers with a real cancellation or delay, at the set amount",
+  MONEY: "Refunds never exceed what was paid, and wallet balances add up",
+};

@@ -5,7 +5,9 @@ import { motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { BoardingPass, PassData, Refund, Stamp } from "@/components/BoardingPass";
 import { FlightScene } from "@/components/FlightScene";
-import { Shell } from "@/components/Shell";
+import { HOME, Shell } from "@/components/Shell";
+import { Role, useAccount } from "@/lib/api";
+import clsx from "clsx";
 
 // Real reservations from the airline dataset, and the verdict each request gets.
 const CASES: { pass: PassData; ask: string; stamp: Stamp; refund: Refund | null; why: string }[] = [
@@ -71,6 +73,36 @@ const HOW = [
   ["Done, or a person steps in", "If they agree and the airline's rules allow it, the change is made and you see exactly what happened. If not, a specialist takes over with everything already laid out."],
 ];
 
+function Portal({ role, title, text }: { role: Role; title: string; text: string }) {
+  const { account } = useAccount();
+  const mine = account?.role === role;
+  return (
+    <div className="panel lift p-5 flex flex-col">
+      <div className="text-lg font-semibold">{title}</div>
+      <p className="text-sm text-muted mt-1 flex-1">{text}</p>
+      <div className="mt-4 flex gap-2">
+        {mine ? (
+          <Link href={HOME[role]} className="btn-shine rounded-lg px-4 py-2 text-sm font-medium">Continue as {account!.name.split(" ")[0]}</Link>
+        ) : (
+          <>
+            <Link href={`/account/?role=${role}`} className={clsx("rounded-lg px-4 py-2 text-sm font-medium", role === "customer" ? "btn-shine" : "border border-line-2 hover:border-agent")}>Log in</Link>
+            <Link href={`/account/?role=${role}&mode=signup`} className="rounded-lg px-4 py-2 text-sm text-muted hover:text-text">Create account</Link>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Portals() {
+  return (
+    <div className="mt-8 grid sm:grid-cols-2 gap-3 max-w-2xl">
+      <Portal role="customer" title="I'm travelling" text="See your trips, cancel or change flights, add bags and get help with delays." />
+      <Portal role="staff" title="I work at Quorum Air" text="Handle the requests that need a person and look up any booking. Staff code required." />
+    </div>
+  );
+}
+
 export default function Home() {
   return (
     <Shell>
@@ -87,10 +119,7 @@ export default function Home() {
               Cancel, change flights, add bags or claim compensation. Tell us what you need and watch it get done,
               usually in about a minute. Every change is double-checked against the airline&apos;s rules before it touches your booking.
             </p>
-            <div className="mt-8 flex flex-wrap gap-3">
-              <Link href="/trips/" className="btn-shine rounded-lg font-medium px-6 py-3">Manage my trips</Link>
-              <Link href="/console/" className="rounded-lg border border-line-2 px-5 py-3 text-muted hover:text-text hover:border-agent">I work at the airline</Link>
-            </div>
+            <Portals />
           </motion.div>
           <motion.div initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 0.8, delay: 0.1, ease: [0.2, 0.8, 0.2, 1] }}>
@@ -103,7 +132,7 @@ export default function Home() {
         <h2 className="text-2xl font-semibold tracking-tight">What you can do</h2>
         <div className="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {CAN_DO.map(([t, d]) => (
-            <Link key={t} href="/trips/" className="panel lift p-4 hover:border-agent/60">
+            <Link key={t} href="/account/?role=customer" className="panel lift p-4 hover:border-agent/60">
               <div className="font-medium">{t}</div>
               <div className="text-sm text-muted mt-1">{d}</div>
             </Link>
@@ -133,7 +162,7 @@ export default function Home() {
       </section>
 
       <footer className="mt-4 pb-6 text-xs text-faint">
-        Quorum Air is a demo airline. Its bookings and flights come from τ²-bench (Sierra Research, MIT licence).
+        Quorum Air is a demo airline. All bookings, flights and customers are sample data.
       </footer>
     </Shell>
   );
