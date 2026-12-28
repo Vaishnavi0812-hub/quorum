@@ -23,6 +23,7 @@ Reliability properties:
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import os
 import time
 from collections import defaultdict
@@ -71,8 +72,10 @@ class EventBus:
 class Engine:
     def __init__(self, db: Database, pool: LLMPool, domain: Domain, workspace: str = "demo",
                  policy: QuorumPolicy | None = None, n_resolvers: int = 3,
-                 slots: asyncio.Semaphore | None = None):
+                 slots: asyncio.Semaphore | None = None, early_decide: bool | None = None):
         self.db, self.pool, self.domain, self.workspace = db, pool, domain, workspace
+        # Stop waiting for the remaining agents once no possible vote can change the majority.
+        self.early_decide = (os.environ.get("QUORUM_EARLY_DECIDE", "1") != "0") if early_decide is None else early_decide
         self.repo = SqlRepository(db, workspace)
         self.policy = policy or QuorumPolicy()
         self.n = n_resolvers
@@ -226,7 +229,7 @@ class Engine:
                 "tokens_in": outcome.usage.tokens_in, "tokens_out": outcome.usage.tokens_out})
             return outcome
 
-        outcomes = await asyncio.gather(*(one(i, p) for i, p in enumerate(providers)))
+        outcomes = await self._run_resolvers(tid, providers, one)
         await self._store_runs(tid, outcomes, auth.user_id)
 
         decision = decide(outcomes, auth.user_id, self.policy, self.domain)
@@ -266,6 +269,46 @@ class Engine:
             return
         await self._set(tid, status="needs_review", decision=dumps(decision), reply=reply)
         await self.bus.publish(tid, "ticket.needs_review", {"outcome": decision["outcome"], "reason": decision["reason"]})
+
+    def _quorum_locked(self, done: list[ResolverOutcome], remaining: int) -> bool:
+        """True when the leading resolution has a quorum that the agents still running cannot overturn."""
+        if self.policy.mode == "unanimous" or remaining == 0:
+            return False
+        counts = sorted(Counter(o.fingerprint for o in done if o.fingerprint).values(), reverse=True)
+        if not counts:
+            return False
+        top, second = counts[0], (counts[1] if len(counts) > 1 else 0)
+        return top >= self.policy.k and top > second + remaining
+
+    async def _run_resolvers(self, tid: str, providers: list[str], one) -> list[ResolverOutcome]:
+        tasks = {asyncio.create_task(one(i, p)): i for i, p in enumerate(providers)}
+        done: dict[int, ResolverOutcome] = {}
+        pending = set(tasks)
+        try:
+            while pending:
+                finished, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for t in finished:
+                    o = t.result()
+                    done[o.slot] = o
+                if pending and self.early_decide and self._quorum_locked(list(done.values()), len(pending)):
+                    for t in pending:
+                        t.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    for t in pending:
+                        slot = tasks[t]
+                        provider = providers[slot]
+                        done[slot] = ResolverOutcome(slot=slot, provider=provider,
+                                                     model=self.pool.states[provider].config.model,
+                                                     status="skipped", rationale="not needed: a majority had already agreed")
+                        await self.bus.publish(tid, "resolver.done", {
+                            "slot": slot, "provider": provider, "status": "skipped", "fingerprint": None,
+                            "error": None, "tokens_in": 0, "tokens_out": 0})
+                    await self.bus.publish(tid, "quorum.early", {"skipped": sorted(tasks[t] for t in pending)})
+                    pending = set()
+        finally:
+            for t in pending:
+                t.cancel()
+        return [done[i] for i in range(len(providers))]
 
     async def _store_runs(self, tid: str, outcomes: list[ResolverOutcome], user_id: str) -> None:
         now = time.time()

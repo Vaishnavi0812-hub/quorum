@@ -25,6 +25,8 @@ from quorum.arbiter import QuorumPolicy  # noqa: E402
 from quorum.benchmark import load_tasks  # noqa: E402
 from quorum.db import commits, database_from_env, entities, events, loads, tickets  # noqa: E402
 from quorum.domain import domains  # noqa: E402
+from quorum.domain.airline.traveller import traveller_view  # noqa: E402
+from quorum.store import EntityNotFound  # noqa: E402
 from quorum.llm import LLMPool, providers_from_env  # noqa: E402
 from quorum.orchestrator import Engine  # noqa: E402
 
@@ -197,7 +199,7 @@ async def create_ticket(body: TicketIn, request: Request, idempotency_key: str |
 
 
 @app.get("/api/tickets")
-async def list_tickets(limit: int = 50, domain: str | None = None):
+async def list_tickets(limit: int = 50, domain: str | None = None, user_id: str | None = None):
     names = [domain] if domain else list(state.engines)
     by_ws = {engine_for(n).workspace: n for n in names}
     async with state.engine.db.engine.connect() as conn:
@@ -205,6 +207,7 @@ async def list_tickets(limit: int = 50, domain: str | None = None):
                                              tickets.c.created_at, tickets.c.updated_at, tickets.c.decision,
                                              tickets.c.workspace)
                                    .where(tickets.c.workspace.in_(list(by_ws)))
+                                   .where(tickets.c.user_id == user_id.strip().lower() if user_id else sa.true())
                                    .order_by(tickets.c.created_at.desc()).limit(min(limit, 200)))).mappings().all()
     out = []
     for r in rows:
@@ -310,6 +313,39 @@ async def stats(domain: str = "airline"):
 
 
 _samples: dict[str, list] = {}
+
+
+_demo_travellers: list[dict] = []
+
+
+@app.get("/api/travellers/demo")
+async def demo_travellers():
+    """Real customers from the airline dataset, for trying the traveller app without an account."""
+    if not _demo_travellers:
+        engine = engine_for("airline")
+        seen = []
+        for t in sorted(await load_tasks(domain="airline"), key=lambda t: t.split != "test"):
+            if t.user_id and t.user_id not in seen:
+                seen.append(t.user_id)
+        for uid in seen:
+            try:
+                v = await traveller_view(engine.repo, uid)
+            except EntityNotFound:
+                continue
+            upcoming = [t for t in v["trips"] if t["status"] == "upcoming"]
+            if upcoming:
+                _demo_travellers.append({"user_id": uid, "name": f"{v['first_name']} {v['last_name']}",
+                                         "membership": v["membership"], "upcoming": len(upcoming),
+                                         "next": f"{upcoming[0]['origin']} → {upcoming[0]['destination']}"})
+    return _demo_travellers
+
+
+@app.get("/api/travellers/{user_id}")
+async def get_traveller(user_id: str):
+    try:
+        return await traveller_view(engine_for("airline").repo, user_id.strip().lower())
+    except EntityNotFound:
+        raise HTTPException(404, "We could not find that customer ID.")
 
 
 @app.get("/api/samples")

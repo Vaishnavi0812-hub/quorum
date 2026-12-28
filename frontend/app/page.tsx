@@ -14,21 +14,21 @@ const CASES: { pass: PassData; ask: string; stamp: Stamp; refund: Refund | null;
     ask: "“Please cancel my trip to Atlanta.”",
     stamp: { kind: "cancelled", title: "CANCELLED", sub: "REFUND ISSUED" },
     refund: { amount: 1574, ok: true },
-    why: "Business cabin, nothing flown yet. The agents agree and every policy check passes, so the cancellation is committed and the refund goes out.",
+    why: "Business cabin, nothing flown yet. The assistants agree, the rules allow it, so the trip is cancelled and the refund is on its way.",
   },
   {
     pass: { reservation: "EHGLP3", passenger: "Evelyn Taylor +1", from: "PHX", to: "JFK", flight: "HAT156", date: "2024-05-17", cabin: "basic economy" },
     ask: "“Cancel it. I was out of town, so the 24 hours don't count.”",
     stamp: { kind: "declined", title: "REFUND DECLINED", sub: "POLICY · CANCEL" },
     refund: { amount: 208, ok: false },
-    why: "Basic economy, booked 11 days ago, no insurance. Even if every agent agrees to cancel, the cancellation rule blocks the refund.",
+    why: "Basic economy, booked 11 days ago, no insurance. The rules don't allow a refund, so none is made, and you're told exactly why.",
   },
   {
     pass: { reservation: "M05KNL", passenger: "Aarav Garcia", from: "ATL", to: "PHL", flight: "HAT227", date: "2024-05-23", cabin: "business" },
     ask: "“Move me to the cheapest economy flight the next day.”",
     stamp: { kind: "held", title: "HELD AT GATE", sub: "AGENTS DISAGREE" },
     refund: null,
-    why: "When the agents pick different flights, nothing is committed. A human sees exactly which fields differ and decides.",
+    why: "The assistants picked different flights, so nothing changes yet. A specialist sees both options and decides.",
   },
 ];
 
@@ -56,6 +56,21 @@ function CyclingPass({ c, offset }: { c: (typeof CASES)[number]; offset: number 
   );
 }
 
+const CAN_DO = [
+  ["Cancel a trip", "See straight away whether you get a refund, and where it goes."],
+  ["Change flights", "Move to another date or flight. Any fare difference is worked out for you."],
+  ["Add checked bags", "Your free allowance is counted; you only pay for the extra bags."],
+  ["Change cabin", "Upgrade or downgrade, with the price difference handled."],
+  ["Delayed or cancelled flight", "Ask for the compensation you're entitled to."],
+  ["Anything else", "Write it in your own words: passengers, insurance, questions."],
+];
+
+const HOW = [
+  ["Tell us what you need", "Pick your trip and tap an option, or write it in your own words. No forms, no hold music."],
+  ["Three assistants check it separately", "Each one works on its own copy of your booking. Your real booking isn't touched while they work."],
+  ["Done, or a person steps in", "If they agree and the airline's rules allow it, the change is made and you see exactly what happened. If not, a specialist takes over with everything already laid out."],
+];
+
 export default function Home() {
   return (
     <Shell>
@@ -63,18 +78,18 @@ export default function Home() {
         <div className="relative grid lg:grid-cols-[1fr_480px] items-center gap-10">
           <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, ease: [0.2, 0.8, 0.2, 1] }}>
             <div className="inline-flex items-center gap-2 rounded-full border border-line-2 bg-panel/60 px-3 py-1 text-xs uppercase tracking-[0.2em] text-agent">
-              <span className="h-1.5 w-1.5 rounded-full bg-agent live-dot" /> Autonomous airline operations
+              <span className="h-1.5 w-1.5 rounded-full bg-agent live-dot" /> Quorum Air help desk
             </div>
             <h1 className="mt-5 text-5xl md:text-6xl font-semibold tracking-tight leading-[1.05]">
-              AI agents run the airline&apos;s back office, <span className="text-gradient">but nothing changes unless they agree and the rules allow it.</span>
+              Sort out your flight <span className="text-gradient">while you wait, not on hold.</span>
             </h1>
             <p className="mt-6 text-lg text-muted max-w-2xl">
-              Cancellations, flight changes, upgrades, baggage and compensation requests are resolved end to end.
-              Three independent agents each work on their own copy of the booking system. A change is committed only
-              when they arrive at the same result and it passes the airline&apos;s fare and refund rules.
+              Cancel, change flights, add bags or claim compensation. Tell us what you need and watch it get done,
+              usually in about a minute. Every change is double-checked against the airline&apos;s rules before it touches your booking.
             </p>
-            <div className="mt-8 flex gap-3">
-              <Link href="/console/" className="btn-shine rounded-lg font-medium px-5 py-2.5">Open the operations console</Link>
+            <div className="mt-8 flex flex-wrap gap-3">
+              <Link href="/trips/" className="btn-shine rounded-lg font-medium px-6 py-3">Manage my trips</Link>
+              <Link href="/console/" className="rounded-lg border border-line-2 px-5 py-3 text-muted hover:text-text hover:border-agent">I work at the airline</Link>
             </div>
           </motion.div>
           <motion.div initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }}
@@ -85,14 +100,40 @@ export default function Home() {
       </section>
 
       <section className="pb-16">
-        <h2 className="text-xl font-semibold tracking-tight">Every request gets a verdict</h2>
+        <h2 className="text-2xl font-semibold tracking-tight">What you can do</h2>
+        <div className="mt-6 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {CAN_DO.map(([t, d]) => (
+            <Link key={t} href="/trips/" className="panel lift p-4 hover:border-agent/60">
+              <div className="font-medium">{t}</div>
+              <div className="text-sm text-muted mt-1">{d}</div>
+            </Link>
+          ))}
+        </div>
+      </section>
+
+      <section className="pb-16">
+        <h2 className="text-2xl font-semibold tracking-tight">How it works</h2>
+        <div className="mt-6 grid md:grid-cols-3 gap-4">
+          {HOW.map(([t, d], i) => (
+            <div key={t} className="panel p-5">
+              <div className="h-8 w-8 rounded-full grid place-items-center bg-agent/15 text-agent font-semibold">{i + 1}</div>
+              <div className="mt-3 font-medium">{t}</div>
+              <div className="text-sm text-muted mt-1 leading-relaxed">{d}</div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="pb-16">
+        <h2 className="text-2xl font-semibold tracking-tight">You always get a clear answer</h2>
+        <p className="text-muted mt-1">Real bookings from our demo airline, and what happens to each request.</p>
         <div className="mt-6 grid md:grid-cols-3 gap-8">
           {CASES.map((c, i) => <CyclingPass key={c.pass.reservation} c={c} offset={i * 900} />)}
         </div>
       </section>
 
       <footer className="mt-4 pb-6 text-xs text-faint">
-        Airline data and tasks from τ²-bench (Sierra Research, MIT licence). Quorum Air is fictional.
+        Quorum Air is a demo airline. Its bookings and flights come from τ²-bench (Sierra Research, MIT licence).
       </footer>
     </Shell>
   );

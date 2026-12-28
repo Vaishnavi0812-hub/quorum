@@ -37,6 +37,14 @@ Each ticket is resolved by N=3 resolver agents. Each runs a model from a differe
 3. Applies a **risk tier**. Consensus on a change that moves more money than `QUORUM_AUTO_COMMIT_LIMIT` still requires a human.
 4. Commits with **serializable optimistic concurrency** (read-set and write-set versions re-validated in one transaction, ticket id as idempotency key), or escalates with a **field-level divergence report** such as "agent A moves the customer to HAT041, agents B and C to HAT213".
 
+### Using it
+
+**Travellers** open *My trips*, sign in with their customer ID (or pick one of the demo travellers), and see their bookings as boarding passes, with live flight status, bags, insurance and payments. They tap what they need (cancel, change flights, add bags, change cabin, delayed or cancelled flight, or anything else in their own words) and follow the request on a tracker that explains each step in plain language. The result says exactly what changed and where the money went, for example "Refund of $1,574 to your gift card". If a specialist has to look at it, the tracker says why, and nothing on the booking changes until then. In our live tests, an added bag was confirmed in 12 seconds and an out-of-policy cancellation was explained and refused in 14 seconds.
+
+**Airline staff** use the *Staff console*: the queue of requests, each agent's reasoning and proposed change, the field-level disagreement, and approve, reject or override with a note. *Records* shows any booking, customer or flight with the history of commits that changed it.
+
+**Early decision.** With a 2-of-3 majority, once two agents produce the same change, the third cannot alter the outcome, so it is stopped and the request is decided immediately. This roughly halves waiting time when one free model is slow. Unanimous mode always waits for every agent.
+
 Operator approval is not a rubber stamp. The approved plan is re-executed against current state, and committed only if it reproduces the exact fingerprint the operator saw.
 
 ## Why airline operations
@@ -89,7 +97,8 @@ ticket (untrusted text, Idempotency-Key)
 | Persistence | [backend/quorum/db.py](backend/quorum/db.py): SQLAlchemy Core async; SQLite locally, Postgres in production; entities, tickets, runs, events, commits, precedents |
 | Memory | [backend/quorum/memory.py](backend/quorum/memory.py): BM25 precedent store per workspace |
 | API | [backend/quorum/api.py](backend/quorum/api.py): FastAPI, SSE event stream, signed operator sessions, per-IP rate limit; serves the UI |
-| UI | [frontend/](frontend/): Next.js static export, Tailwind, Motion, CSS 3D (no WebGL). Live agent lanes, a boarding pass stamped with each verdict, diff tables, divergence review, state inspector |
+| Traveller view | [backend/quorum/domain/airline/traveller.py](backend/quorum/domain/airline/traveller.py): trips, flight status, bags and payments in plain terms (read-only) |
+| UI | [frontend/](frontend/): Next.js static export, Tailwind, Motion, CSS 3D (no WebGL). Traveller app (trips, request flow, live tracker) and staff console (agent lanes, a boarding pass stamped with each verdict, diff tables, divergence review, records) |
 
 **Why multiple agents?** Agreement is evidence only when errors are independent. One model sampled three times shares its blind spots, so the resolvers use different vendors' models, isolated forks, and no shared scratchpad. The multi-agent structure *is* the verification mechanism; it is not there for decoration.
 
@@ -119,7 +128,7 @@ Airline tasks keep essential facts (which card, which flight) in their instructi
 
 **Results:** no held-out airline run has been completed yet, so no numbers are reported here. Raw records of every run go to [backend/eval/results/](backend/eval/results/). The policy layer is verified by tests (below) and by live tickets.
 
-**Tests** (`pytest`, 32 tests, no API keys needed):
+**Tests** (`pytest`, 34 tests, no API keys needed):
 
 - every one of the 50 τ²-bench airline ground-truth trajectories replays through our tools and passes all invariants (no false positives);
 - airline policy violations that the booking API itself accepts are blocked: cancellation outside the rules, invented compensation, basic economy flight changes, removed or unpaid bags;
@@ -129,7 +138,8 @@ Airline tasks keep essential facts (which card, which flight) in their instructi
 - quorum outcomes (unanimous, majority with dissent, three-way split), risk tier and injection blocking;
 - cross-customer scope blocking and unauthenticated tickets;
 - operator approval with fingerprint-checked replay;
-- provider quota failover, idempotent submission and benchmark scoring.
+- provider quota failover, idempotent submission and benchmark scoring;
+- early decision: a slow third agent is stopped once two agree, and is waited for when the first two disagree.
 
 The pipeline tests use a scripted model pool, so they verify orchestration rather than model quality.
 
@@ -177,7 +187,7 @@ See [backend/.env.example](backend/.env.example). The main ones are:
 
 - `GROQ_API_KEY` (gpt-oss and Qwen), `OPENROUTER_API_KEY` (Nemotron); optional `GEMINI_API_KEY` as a fallback. Mistral's API now requires pay-as-you-go billing, so leave `MISTRAL_API_KEY` empty for a zero-cost setup;
 - `DATABASE_URL`, `OPERATOR_ACCESS_CODE`, `QUORUM_SECRET`;
-- policy: `QUORUM_N`, `QUORUM_K`, `QUORUM_MODE`, `QUORUM_AUTO_COMMIT_LIMIT`.
+- policy: `QUORUM_N`, `QUORUM_K`, `QUORUM_MODE`, `QUORUM_AUTO_COMMIT_LIMIT`, `QUORUM_EARLY_DECIDE`.
 
 ### Running the benchmark
 
@@ -199,7 +209,9 @@ python -m eval.run_eval --split test               # held-out tasks; resumable
 | POST | `/api/tickets/{id}/rerun` | operator: re-resolve |
 | POST | `/api/auth/login` | exchange the access code for an operator token |
 | GET | `/api/entities/{kind}/{id}?domain=` | committed state plus commit history |
-| GET | `/api/stats`, `/api/samples`, `/api/precedents`, `/api/eval` | dashboard data |
+| GET | `/api/travellers/demo`, `/api/travellers/{user_id}` | demo travellers; a traveller's trips, flight status, bags and payments |
+| GET | `/api/tickets?user_id=` | a traveller's own requests |
+| GET | `/api/stats`, `/api/samples`, `/api/precedents`, `/api/eval` | staff data |
 
 ## Limitations
 

@@ -126,3 +126,46 @@ export function ago(ts: number): string {
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
 }
+
+// ---------------------------------------------------------------- traveller app
+export type Leg = {
+  flight_number: string; origin: string; destination: string; date: string; price: number;
+  status: string; departs?: string; arrives?: string;
+};
+export type Trip = {
+  reservation_id: string; status: "upcoming" | "completed" | "cancelled";
+  origin: string; destination: string; origin_city: string; destination_city: string;
+  flight_type: string; cabin: string; first_date: string | null; legs: Leg[]; passengers: string[];
+  bags: { total: number; paid: number; free_allowance: number }; insurance: boolean;
+  booked_at: string; booked_today: boolean; paid: number; refunded: number;
+  payments: { label: string; amount: number }[]; disruption: string | null;
+};
+export type Traveller = {
+  user_id: string; first_name: string; last_name: string; membership: string; today: string;
+  wallet: { id: string; label: string; source: string }[]; trips: Trip[];
+};
+export type DemoTraveller = { user_id: string; name: string; membership: string; upcoming: number; next: string };
+
+const TRAVELLER_KEY = "quorum.traveller";
+export function useTravellerId(): [string | null, (id: string | null) => void, boolean] {
+  const [id, setId] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => { setId(localStorage.getItem(TRAVELLER_KEY)); setReady(true); }, []);
+  const set = (v: string | null) => {
+    if (v) localStorage.setItem(TRAVELLER_KEY, v); else localStorage.removeItem(TRAVELLER_KEY);
+    setId(v);
+  };
+  return [id, set, ready];
+}
+
+/** Where the traveller stands, in plain words. */
+export const CUSTOMER_STATUS: Record<string, { label: string; color: string }> = {
+  queued: { label: "Received", color: "var(--muted)" },
+  running: { label: "Working on it", color: "var(--agent)" },
+  committed: { label: "Done", color: "var(--commit)" },
+  no_change: { label: "Answered", color: "var(--info)" },
+  needs_review: { label: "With a specialist", color: "var(--review)" },
+  rejected: { label: "Declined", color: "var(--danger)" },
+  failed: { label: "Delayed", color: "var(--review)" },
+  waiting_quota: { label: "In the queue", color: "var(--review)" },
+};

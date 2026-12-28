@@ -5,6 +5,7 @@ deterministically. They say nothing about real model quality; that is what
 the benchmark in eval/ measures with real providers.
 """
 
+import asyncio
 import json
 
 from quorum.arbiter import QuorumPolicy
@@ -34,9 +35,10 @@ def plan_json(rid=RID):
 class ScriptedPool(LLMPool):
     """Returns canned outputs per provider. TEST ONLY."""
 
-    def __init__(self, script: dict, intake: str | None = None, fail: set = frozenset()):
+    def __init__(self, script: dict, intake: str | None = None, fail: set = frozenset(), slow: set = frozenset()):
         super().__init__([ProviderConfig(n, "http://unused", f"model-{n}", "k", 6000) for n in script])
-        self.script, self.intake, self.fail = script, intake or intake_json(), set(fail)
+        self.script, self.intake, self.fail, self.slow = script, intake or intake_json(), set(fail), set(slow)
+        self.finished: list[str] = []
 
     async def call(self, provider, messages, **kw):
         if provider in self.fail:
@@ -44,15 +46,19 @@ class ScriptedPool(LLMPool):
             raise QuotaExhausted(f"{provider}: quota")
         if "intake agent" in messages[0]["content"]:
             return self.intake, Usage(10, 10, 1, 1)
+        if provider in self.slow:
+            await asyncio.sleep(2)
+        self.finished.append(provider)
         return self.script[provider], Usage(100, 50, 1, 1)
 
 
-async def make_engine(tmp_path, pool, **policy):
+async def make_engine(tmp_path, pool, early_decide=False, **policy):
     db = Database(f"sqlite+aiosqlite:///{tmp_path / 'p.sqlite3'}")
     await db.create()
     await db.seed("w", AIR.data_dir / "db.json", AIR.kinds)
     policy.setdefault("auto_commit_limit", 1e9)
-    engine = Engine(db, pool, AIR, "w", QuorumPolicy(**policy), n_resolvers=3)
+    engine = Engine(db, pool, AIR, "w", QuorumPolicy(**policy), n_resolvers=3,
+                    early_decide=early_decide)
     engine.index = await AIR.build_index(engine.repo)
     return engine
 
@@ -166,3 +172,25 @@ async def test_cross_customer_plan_is_blocked_by_scope(tmp_path):
     assert all(r["status"] == "failed" for r in t["runs"])
     _, version = await engine.repo.get("reservation", other)
     assert version == 1
+
+
+async def test_early_decision_skips_an_agent_that_cannot_change_the_majority(tmp_path):
+    p = plan_json()
+    pool = ScriptedPool({"a": p, "b": p, "c": p}, slow={"c"})
+    engine = await make_engine(tmp_path, pool, early_decide=True)
+    t = await run(engine)
+    assert t["status"] == "committed" and t["decision"]["clusters"][0]["votes"] == 2
+    assert "c" not in pool.finished  # the slow agent was stopped, not waited for
+    skipped = [r for r in t["runs"] if r["status"] == "skipped"]
+    assert [r["provider"] for r in skipped] == ["c"]
+    res, _ = await engine.repo.get("reservation", RID)
+    assert res["status"] == "cancelled"
+
+
+async def test_early_decision_waits_when_the_first_agents_disagree(tmp_path):
+    pool = ScriptedPool({"a": plan_json(), "b": plan_json(OTHER_RID), "c": plan_json()}, slow={"c"})
+    engine = await make_engine(tmp_path, pool, early_decide=True)
+    t = await run(engine)
+    assert "c" in pool.finished  # the tie-breaker was needed
+    assert t["status"] == "committed" and t["decision"]["clusters"][0]["votes"] == 2
+    assert not [r for r in t["runs"] if r["status"] == "skipped"]

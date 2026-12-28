@@ -9,10 +9,11 @@ import { api, Config, usePoll } from "@/lib/api";
 import { Sky } from "./Sky";
 
 const NAV = [
-  { href: "/console/", label: "Console" },
-  { href: "/state/", label: "State" },
-  { href: "/evaluation/", label: "Evaluation" },
+  { href: "/trips/", label: "My trips", staff: false },
+  { href: "/console/", label: "Staff console", staff: true },
+  { href: "/state/", label: "Records", staff: true },
 ];
+const isStaffPath = (p: string | null) => !!p && (p.startsWith("/console") || p.startsWith("/state"));
 
 /** Three flight paths converging into one plane: independent agents, one agreed outcome. */
 export function Logo({ size = 22 }: { size?: number }) {
@@ -92,7 +93,8 @@ export function ProviderStrip({ config }: { config: Config | null }) {
 
 export function Shell({ children, wide = false }: { children: React.ReactNode; wide?: boolean }) {
   const path = usePathname();
-  const { data: config } = usePoll<Config>("/api/config", 15000);
+  const staff = isStaffPath(path);
+  const { data: config } = usePoll<Config>(staff ? "/api/config" : null, 15000);
   const operator = useOperator();
   const [signIn, setSignIn] = useState(false);
   return (
@@ -104,10 +106,12 @@ export function Shell({ children, wide = false }: { children: React.ReactNode; w
             <Logo /> Quorum
           </Link>
           <nav className="flex items-center gap-1 text-sm">
-            {NAV.map((n) => {
+            {NAV.map((n, i) => {
               const active = path?.startsWith(n.href.replace(/\/$/, ""));
               return (
-                <Link key={n.href} href={n.href}
+                <span key={n.href} className="flex items-center">
+                {n.staff && !NAV[i - 1]?.staff && <span className="mx-2 h-4 w-px bg-line-2" aria-hidden />}
+                <Link href={n.href}
                   className={clsx("relative isolate px-3 py-1.5 rounded-md transition-colors", active ? "text-text" : "text-muted hover:text-text")}>
                   {active && (
                     <motion.span layoutId="nav-pill" className="absolute inset-0 -z-10 rounded-md border border-line-2 bg-panel-2"
@@ -115,12 +119,13 @@ export function Shell({ children, wide = false }: { children: React.ReactNode; w
                   )}
                   {n.label}
                 </Link>
+                </span>
               );
             })}
           </nav>
           <div className="ml-auto flex items-center gap-5">
-            <ProviderStrip config={config} />
-            {operator ? (
+            {staff && <ProviderStrip config={config} />}
+            {!staff ? null : operator ? (
               <button className="text-xs text-muted hover:text-text" onClick={() => {
                 localStorage.removeItem("quorum.operator"); window.dispatchEvent(new Event("quorum-auth"));
               }}>
