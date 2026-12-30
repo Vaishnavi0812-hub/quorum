@@ -1,243 +1,108 @@
 # Quorum
 
-**Consensus-gated autonomy for airline back-office operations.** AI agents resolve customer service tickets end to end: cancellations and refunds, flight and cabin changes, baggage, passenger changes, bookings and compensation. A change is committed to the system of record only when independent agents, running on different model providers in isolated sandboxes, converge on the *same state change* and that change passes deterministic business invariants. When they disagree, the field-level disagreement is shown to a human operator.
+Consensus-gated autonomous operations for airline customer service.
 
-Built for the Zyrelyx Global AI Hackathon (December 2026). Everything runs on free model tiers.
+Quorum resolves airline service requests end to end: cancellations and refunds, flight and cabin changes, baggage, passenger changes and compensation. Three AI agents, each running a model from a different provider, work on the request independently in isolated copies of the booking data. A change is applied only when the agents produce the same change and that change passes the airline's rules. Otherwise the request goes to a staff member, who sees exactly where the agents disagree.
 
----
+Live demo: https://quorum-ohgu.onrender.com (free tier; the first load after a quiet period can take up to a minute).
 
-## The problem
+## Problem
 
-Companies want agents that *do* back-office work instead of drafting replies, but a single agent with write access is unsafe:
+Airline booking systems do not enforce their own policy; the agent must check the rules before calling the API. A single AI agent with write access is therefore unsafe: it can issue a refund the rules forbid, accept an invented compensation claim, or behave differently on the same request when run twice. Requiring a human to approve every action removes most of the value of automation.
 
-- On τ²-bench airline, success on a single attempt is far higher than success across repeated attempts. The same agent, given the same ticket, often does something different ([τ²-bench](https://github.com/sierra-research/tau2-bench)).
-- The airline's own policy says the booking API does **not** check the rules ("the agent must make sure the rules apply before calling the API"). Any refund, cabin change or compensation the agent decides on goes straight through.
-- Agents report success when the state change is wrong. A plausible transcript doesn't prove a correct effect.
-- So teams fall back to human approval of every action, which removes most of the value.
+## Approach
 
-What's missing is a **selective-autonomy** mechanism. The system should commit by itself exactly when it has strong evidence the change is right, and route everything else to a human. That routing should come with a precise reason, not a confidence score.
+1. **Intake.** One model call reads the request, identifies the customer and flags manipulation attempts.
+2. **Independent resolution.** Three resolver agents on different providers plan and execute tool calls, each in its own copy-on-write fork of the data.
+3. **Agreement on effects.** Each fork yields a canonical state diff, fingerprinted with SHA-256. Agents that reach the same end state by different routes agree.
+4. **Deterministic checks.** The winning change must pass eight airline rules (cancellation eligibility, flight-change rules, baggage allowance, booking and payment rules, compensation eligibility, refunds to the original payment method, money conservation, customer scope). This blocks errors that all agents share.
+5. **Commit or escalate.** The change is committed with serializable optimistic concurrency and exactly-once semantics, or sent to staff with the field-level disagreement. Large amounts always need staff approval. A staff approval is replayed against current data and committed only if it reproduces the change the staff member saw.
 
-## The idea
+With a 2-of-3 majority, the third agent is stopped once two agree, which cuts waiting time when one provider is slow.
 
-> Compare agents by the **effect** they would have on the world, not by what they say.
+## Using the app
 
-Each ticket is resolved by N=3 resolver agents. Each runs a model from a different vendor (by default OpenAI gpt-oss-120b and Alibaba Qwen 3.8 27B on Groq's free tier, and NVIDIA Nemotron 3.5 on OpenRouter's free tier), in its own copy-on-write fork of the database. Each fork produces a **canonical state diff**. Diffs are fingerprinted (SHA-256 of sorted, normalized JSON), so two agents that took different routes to the same end state agree. A deterministic **arbiter** then:
+- **Travellers** sign in with the email on their bookings. They see their trips, choose what they need (cancel, change flights, add bags, change cabin, report a delay, or write their own request) and follow a live tracker to a plain-language result. In live tests an added bag was confirmed in 12 seconds and an out-of-policy cancellation was refused with an explanation in 14 seconds.
+- **Airline staff** sign in with the shared staff password (`STAFF_PASSWORD`). They see the request queue, each agent's suggestion, the rules checked and the message sent to the customer, and they approve, decline or log requests for customers. Lookup shows any customer, booking or flight with a readable change history.
 
-1. Clusters the forks by fingerprint and applies the quorum rule (k-of-n, majority or unanimous).
-2. Runs **net-effect invariants** on the winning diff:
-   - customer scope and immutable fields;
-   - cancellation eligibility (within 24 h, airline-cancelled, business cabin, or insured) and refunds to the original payment methods;
-   - flight-change rules (no basic economy changes, no cabin change after a segment flew, same origin, destination and trip type);
-   - baggage (free allowance per membership tier and cabin, bags never removed, extra bags paid);
-   - booking payment rules and seat inventory;
-   - compensation only for eligible members or cabins with a cancelled or delayed flight, at the policy amount;
-   - money conservation (every balance moves exactly by its ledger).
-
-   This catches a wrong change that every agent agrees on (correlated error): an out-of-policy cancellation or an invented compensation claim is blocked even if all three agents fall for it.
-3. Applies a **risk tier**. Consensus on a change that moves more money than `QUORUM_AUTO_COMMIT_LIMIT` still requires a human.
-4. Commits with **serializable optimistic concurrency** (read-set and write-set versions re-validated in one transaction, ticket id as idempotency key), or escalates with a **field-level divergence report** such as "agent A moves the customer to HAT041, agents B and C to HAT213".
-
-### Using it
-
-The app has two separate dashboards. Travellers sign in with the email on their bookings, no password. Airline staff enter one shared staff password, set as `STAFF_PASSWORD` in the server's environment. "Remember me" keeps you signed in on that device for 30 days; otherwise the session ends after 12 hours or when the browser closes.
-
-**Travellers** log in to *My trips* and see their bookings as boarding passes, with live flight status, bags, insurance and payments. They tap what they need (cancel, change flights, add bags, change cabin, delayed or cancelled flight, or anything else in their own words) and follow the request on a tracker that explains each step in plain language. The result says exactly what changed and where the money went, for example "Refund of $1,574 to your gift card". If a specialist has to look at it, the tracker says why, and nothing on the booking changes until then. In our live tests, an added bag was confirmed in 12 seconds and an out-of-policy cancellation was explained and refused in 14 seconds.
-
-**Airline staff** log in to *Requests*: the queue, with the ones waiting for a decision first. Each request shows what the customer asked, what each assistant suggested in plain words, which airline rules passed, and what was sent to the customer. Staff approve one of the options, decline, or approve a rule-breaking change only with a written reason. They can also log a request on a customer's behalf (by email or customer ID) for phone and email contacts. *Lookup* finds any customer, booking or flight and shows trips, wallet, requests, seats and prices, and a plain-language history of every change with who made it. Customers can never open another customer's bookings or requests.
-
-**Demo travellers** (shown on the sign-in page): `isabella.muller7926@example.com`, `sophia.taylor4639@example.com`, `aarav.garcia6639@example.com`, `omar.davis7857@example.com`, `amelia.sanchez3631@example.com`, `aarav.ahmed6812@example.com`, `anya.garcia8816@example.com`, `sophia.silva5929@example.com`, `omar.rossi5980@example.com`, `ethan.martin2913@example.com`. The staff password is not published here; judges receive it with the submission.
-
-**Early decision.** With a 2-of-3 majority, once two agents produce the same change, the third cannot alter the outcome, so it is stopped and the request is decided immediately. This roughly halves waiting time when one free model is slow. Unanimous mode always waits for every agent.
-
-Operator approval is not a rubber stamp. The approved plan is re-executed against current state, and committed only if it reproduces the exact fingerprint the operator saw.
-
-## Why airline operations
-
-Airline service is a hard case for autonomous agents. The rules are many and interact (membership tier × cabin × insurance × flown segments × booking age), mistakes cost real money, and customers routinely push for things the policy forbids. Every rule the API leaves unchecked is a deterministic check on the complete before/after state of every proposed change in Quorum ([backend/quorum/domain/airline/invariants.py](backend/quorum/domain/airline/invariants.py)). Resolvers also receive the policy facts precomputed from the database (whether a booking is within 24 h, which segments have flown, were cancelled or are delayed, each reservation's free-bag allowance) instead of deriving them from dates.
-
-One judgment stays with the agents: whether a cancellation reason is covered by insurance (health or weather). The invariant accepts an insured cancellation; quorum agreement decides it.
-
-The engine itself (intake, forks, resolvers, arbiter, commit, operator replay) knows nothing about airlines. The airline is a **domain** that plugs in its tools, invariants, authentication, context builder and ticket policy ([backend/quorum/domain/base.py](backend/quorum/domain/base.py)), so another back office can be added without touching the engine.
-
-## What is novel here (and what isn't)
-
-Self-consistency voting, multi-agent debate, sandboxed/transactional agent execution and runtime policy checks all exist. The papers and products we reviewed are in [docs/01-research-and-ideation.md](docs/01-research-and-ideation.md). As far as we found, existing work votes on *answers* or checks *individual actions*. Quorum's contribution is the combination:
-
-- **Agreement on canonicalized side effects** across heterogeneous providers. This is a correctness signal that does not depend on model self-reports.
-- **Deterministic net-effect invariants** as a backstop for correlated errors.
-- **Disagreement as the escalation interface.** The human sees exactly which fields the agents disagree on.
-- **Measured as selective autonomy.** We report precision-when-autonomous vs. deferral rate against single-agent baselines on the same runs, not just accuracy.
+Demo travellers are listed on the sign-in page. The staff password is provided with the submission.
 
 ## Architecture
 
-```
-ticket (untrusted text, Idempotency-Key)
-  │
-  ├─ Intake agent ─────────── 1 LLM call: identity + requests + manipulation flag
-  ├─ Authenticate ─────────── deterministic, per domain → exactly one customer
-  ├─ Precedent recall ─────── BM25 over past operator decisions (advisory)
-  │
-  ├─ Resolver A (provider 1) ┐  each: compact context → plan (JSON tool calls)
-  ├─ Resolver B (provider 2) ├→ executed all-or-nothing in its own fork
-  ├─ Resolver C (provider 3) ┘  tool rejection → rollback → revise (≤4 turns)
-  │
-  ├─ Arbiter (deterministic) ─ fingerprint clusters · quorum · domain invariants · risk tier
-  │
-  └─ commit (serializable OCC, exactly-once)  |  needs_review → operator
-                                                 approve (fingerprint-checked replay)
-                                                 / reject / override + note → precedent
-```
-
-| Layer | Implementation |
+| Component | Location |
 |---|---|
-| Forks and diffs | [backend/quorum/store.py](backend/quorum/store.py): lazy copy-on-write `Fork` with read-set versions, `diff()` → canonical `EntityChange`s, `fingerprint()` |
-| Domain contract | [backend/quorum/domain/base.py](backend/quorum/domain/base.py), [toolkit.py](backend/quorum/domain/toolkit.py): typed tool registry (READ/WRITE) with nested argument validation |
-| Tools | [airline/tools.py](backend/quorum/domain/airline/tools.py): every call bound to the authenticated customer (`ScopeError`); bookings create entities inside the fork |
-| Invariants | [airline/invariants.py](backend/quorum/domain/airline/invariants.py): 8 deterministic policy checks |
-| Agents | [backend/quorum/agents.py](backend/quorum/agents.py): intake and plan-and-execute resolver, structured JSON outputs validated with pydantic plus one repair round |
-| Arbiter | [backend/quorum/arbiter.py](backend/quorum/arbiter.py) |
-| Orchestration | [backend/quorum/orchestrator.py](backend/quorum/orchestrator.py): worker pool, parallel resolvers, provider failover, stale-commit retry, crash recovery, operator decisions, event bus |
-| Model access | [backend/quorum/llm.py](backend/quorum/llm.py): one OpenAI-compatible client for all free providers; pacing, 429/quota parking, exponential backoff with jitter, distinct-provider assignment |
-| Persistence | [backend/quorum/db.py](backend/quorum/db.py): SQLAlchemy Core async; SQLite locally, Postgres in production; entities, tickets, runs, events, commits, precedents |
-| Memory | [backend/quorum/memory.py](backend/quorum/memory.py): BM25 precedent store per workspace |
-| API | [backend/quorum/api.py](backend/quorum/api.py): FastAPI, SSE event stream, accounts with signed sessions and role checks, per-IP rate limits; serves the UI |
-| Traveller view | [backend/quorum/domain/airline/traveller.py](backend/quorum/domain/airline/traveller.py): trips, flight status, bags and payments in plain terms (read-only) |
-| UI | [frontend/](frontend/): Next.js static export, Tailwind, Motion, CSS 3D (no WebGL). Traveller app (trips, request flow, live tracker) and staff console (agent lanes, a boarding pass stamped with each verdict, diff tables, divergence review, records) |
+| Orchestration: worker pool, parallel resolvers, failover, retries, crash recovery | `backend/quorum/orchestrator.py` |
+| Agents: intake and plan-and-execute resolver with validated JSON output | `backend/quorum/agents.py` |
+| Forks, canonical diffs, fingerprints | `backend/quorum/store.py` |
+| Arbiter: quorum, rules, risk tier | `backend/quorum/arbiter.py` |
+| Airline tools, rules and customer view | `backend/quorum/domain/airline/` |
+| Model access: one client for all free providers, rate-limit handling | `backend/quorum/llm.py` |
+| Persistence: SQLite locally, Postgres in production | `backend/quorum/db.py` |
+| API: FastAPI, live event stream, signed sessions, rate limits | `backend/quorum/api.py` |
+| Web app: Next.js static export | `frontend/` |
 
-**Why multiple agents?** Agreement is evidence only when errors are independent. One model sampled three times shares its blind spots, so the resolvers use different vendors' models, isolated forks, and no shared scratchpad. The multi-agent structure *is* the verification mechanism; it is not there for decoration.
+The engine is domain-independent; the airline plugs in through `backend/quorum/domain/base.py`.
 
-**Why so few LLM calls?** Free tiers allow roughly 1 request/second and a few hundred to a thousand requests per day. A ticket costs about 4–7 calls in total. Authentication, context building, diffing, voting, invariants and commits are all deterministic code.
-
-### Reliability and security
-
-- **Crash safety.** Nothing is committed before the arbiter decides. Interrupted tickets are re-queued on startup. Commits are exactly-once per ticket.
-- **Concurrency.** Two tickets touching the same reservation cannot both commit against stale reads. The loser gets `StaleStateError` and is re-resolved on fresh state. A new booking is an insert at version 0, so two identical bookings staged at once cannot both commit, and a flight whose status changed after the invariants read it makes the commit stale.
-- **Provider failure.** Rate limits and timeouts trigger backoff. Exhausted daily quotas park the provider, and a resolver fails over to another one. If no provider is available, the ticket waits (`waiting_quota`) instead of failing.
-- **Prompt injection.** Ticket text is delimited as data, and heuristic patterns plus the intake agent flag manipulation. A flagged ticket can never auto-commit, and scoped tools make cross-customer actions impossible regardless of the prompt.
-- **Least privilege.** Read tools are allowed only during lookups and write tools only inside plans. Unknown tools and malformed arguments are rejected before execution.
-- **Audit.** Every step is a persisted event. Commits record the actor (`quorum` or the operator name), versions and ticket.
+**Reliability and security.** Nothing is committed before the arbiter decides, and interrupted requests resume after a restart. Concurrent requests on the same booking cannot both commit against stale data. Exhausted provider quotas trigger failover, or the request waits instead of failing. Request text is treated as data, and flagged requests never commit automatically. Every tool call is scoped to the authenticated customer. Every step is stored as an event for audit.
 
 ## Evaluation
 
-**Benchmark.** τ²-bench (Sierra Research, MIT licence) in *ticket mode*. Each task's customer information and request are sent verbatim as an asynchronous ticket, with no conversation. Tasks whose outcome depends on dialogue ("if the agent asks…") are excluded by a documented regex ([backend/quorum/benchmark.py](backend/quorum/benchmark.py)) before any model runs. Ground truth is the task's expected write actions replayed through our own tools, and a resolution is correct iff its fingerprint equals the ground-truth fingerprint.
+Benchmark: the airline domain of [tau2-bench](https://github.com/sierra-research/tau2-bench) in ticket mode. Each task's request is sent as one asynchronous ticket, and a result is correct only if its state change exactly matches the task's expected change. Tasks that depend on conversation are excluded, leaving 12 of 50 (6 development, 6 held-out); half of them expect a refusal.
 
-Airline tasks keep essential facts (which card, which flight) in their instructions, so the ticket includes them, and every task with a conditional in them is excluded. 12 of 50 tasks remain (6 train / 6 test); half of them expect a refusal (no change), which tests whether a false or out-of-policy request gets through.
+Results on the 6 held-out tasks (run on 31 December 2026, free-tier models). Single-agent rows apply whatever that one agent proposed; Quorum rows are computed from the same runs.
 
-**Metrics** (single-agent baselines and Quorum are scored on the *same* resolver runs):
+| Policy | Correct | Wrong change committed | Sent to staff |
+|---|---:|---:|---:|
+| gpt-oss-120b alone | 5 | 0 | 1 |
+| Nemotron 3.5 Super alone | 6 | 0 | 0 |
+| Qwen 3.8 27B alone | 2 | 2 | 2 |
+| Quorum, 2 of 3 majority | 5 | 0 | 1 |
+| Quorum, unanimous | 3 | 0 | 3 |
 
-- correct / harmful (committed a wrong change) / deferred to a human;
-- precision when autonomous;
-- authentication accuracy;
-- LLM calls, tokens and latency per ticket.
+Quorum committed no wrong change: the two harmful changes Qwen proposed were outvoted, and the one task the agents could not agree on went to staff. On the held-out tasks, every automatic decision Quorum made was correct. The best single model scored higher on this small set, but which model is best is not known in advance, and a single agent gives no signal when it is wrong. Customer identification was correct on every task. A request averaged 6.2 model calls and 67 seconds. On the 6 development tasks Quorum (majority) scored 5 correct, 0 wrong, 1 sent to staff.
 
-**Results:** no held-out airline run has been completed yet, so no numbers are reported here. Raw records of every run go to [backend/eval/results/](backend/eval/results/). The policy layer is verified by tests (below) and by live tickets.
+With 6 held-out tasks these numbers show behaviour, not statistically strong rates.
 
-**Tests** (`pytest`, 41 tests, no API keys needed):
+Raw per-task records are in `backend/eval/results/`.
 
-- every one of the 50 τ²-bench airline ground-truth trajectories replays through our tools and passes all invariants (no false positives);
-- airline policy violations that the booking API itself accepts are blocked: cancellation outside the rules, invented compensation, basic economy flight changes, removed or unpaid bags;
-- airline authentication (user id plus name cross-check), customer scoping, and a new booking that commits once, takes seats and makes a concurrent duplicate stale;
-- fork isolation and diff canonicalization;
-- OCC conflicts and idempotent commits;
-- quorum outcomes (unanimous, majority with dissent, three-way split), risk tier and injection blocking;
-- cross-customer scope blocking and unauthenticated tickets;
-- operator approval with fingerprint-checked replay;
-- sign-in: the staff password comes only from the environment, a wrong one is refused, sessions can't be forged or outlive their expiry, each role is locked to its own dashboard, and travellers only see their own bookings and requests;
-- provider quota failover, idempotent submission and benchmark scoring;
-- early decision: a slow third agent is stopped once two agree, and is waited for when the first two disagree.
-
-The pipeline tests use a scripted model pool, so they verify orchestration rather than model quality.
+Tests: 41 automated tests (`pytest`, no API keys needed). They cover replaying all 50 benchmark ground-truth solutions through the tools and rules, blocking policy violations the booking API accepts, concurrency and idempotency, quorum outcomes, staff approval replay, sign-in and access control, and provider failover.
 
 ## Setup
 
-### Local
-
-Requirements: Python 3.11+, Node 20+.
+Requirements: Python 3.11+, Node 20+, and free API keys for at least two of Groq, OpenRouter and Google Gemini.
 
 ```bash
-# backend
 cd backend
-python -m venv .venv && . .venv/Scripts/activate   # Windows; on macOS/Linux: source .venv/bin/activate
+python -m venv .venv
+.venv/Scripts/activate            # macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env                                # add at least 2 free API keys
+cp .env.example .env              # add API keys and STAFF_PASSWORD
 pytest -q
-uvicorn quorum.api:app --port 8000
 
-# frontend (dev server on :3000 talking to the API on :8000)
 cd ../frontend
 npm install
-NEXT_PUBLIC_API_BASE=http://localhost:8000 npm run dev
-# or build the static UI once and let the API serve it at http://localhost:8000
-npm run build
+npm run build                     # the API serves the built app
+
+cd ../backend
+uvicorn quorum.api:app --port 8000   # open http://localhost:8000
 ```
 
-### Docker
+Docker: `docker build -t quorum . && docker run -p 8000:8000 --env-file backend/.env quorum`
 
-```bash
-docker build -t quorum .
-docker run -p 8000:8000 --env-file backend/.env quorum
-```
+Deployment: `render.yaml` defines a free Render web service. Set `DATABASE_URL` (Postgres, for example Neon), `STAFF_PASSWORD` and the provider keys.
 
-### Deploy (free)
-
-1. Create a free Postgres database on [Neon](https://neon.tech) and copy its connection string.
-2. On [Render](https://render.com), choose New → Blueprint and select this repository. `render.yaml` defines a free Docker web service.
-3. Set `DATABASE_URL`, `STAFF_PASSWORD` and the provider keys. `QUORUM_SECRET` is generated.
-
-Free Render instances sleep after inactivity, so the first request takes up to about a minute. Queued tickets resume after a restart.
-
-### Environment variables
-
-See [backend/.env.example](backend/.env.example). The main ones are:
-
-- `GROQ_API_KEY` (gpt-oss and Qwen), `OPENROUTER_API_KEY` (Nemotron); optional `GEMINI_API_KEY` as a fallback. Mistral's API now requires pay-as-you-go billing, so leave `MISTRAL_API_KEY` empty for a zero-cost setup;
-- `DATABASE_URL`, `STAFF_PASSWORD` (the one staff portal password), `QUORUM_SECRET` (signs sessions);
-- policy: `QUORUM_N`, `QUORUM_K`, `QUORUM_MODE`, `QUORUM_AUTO_COMMIT_LIMIT`, `QUORUM_EARLY_DECIDE`.
-
-### Running the benchmark
-
-```bash
-cd backend
-python -m eval.run_eval --split train --limit 10   # quick check
-python -m eval.run_eval --split test               # held-out tasks; resumable
-```
-
-## API
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/api/health`, `/api/domains`, `/api/config?domain=` | providers, domains, policy |
-| POST | `/api/auth/login` | traveller: `{role: "customer", email}`; staff: `{role: "staff", password}`; optional `remember` |
-| GET | `/api/auth/demo` | the demo travellers shown on the sign-in page |
-| GET | `/api/auth/me`, `/api/me/trips`, `/api/me/requests` | the signed-in traveller's account, trips and requests |
-| POST | `/api/tickets` | traveller: a request about their own trips; staff: on behalf of `customer_id` (ID or email). Optional `Idempotency-Key` header |
-| GET | `/api/tickets`, `/api/tickets/{id}` | inbox, full ticket with runs, decision and commit |
-| GET | `/api/tickets/{id}/events` | Server-Sent Events trace (replays history, then live) |
-| POST | `/api/tickets/{id}/decision` | staff: approve fingerprint / reject / override |
-| POST | `/api/tickets/{id}/rerun` | staff: re-resolve |
-| GET | `/api/entities/{kind}/{id}?domain=` | staff: committed state plus commit history; a traveller may read only their own reservation |
-| GET | `/api/travellers/{user_id}` | staff: a customer's trips, flight status, bags and payments |
-| GET | `/api/stats`, `/api/samples`, `/api/precedents`, `/api/eval` | staff data |
+Benchmark: `cd backend && python -m eval.run_eval --split test`
 
 ## Limitations
 
-- The airline is τ²-bench's simulated airline, not a live reservation system. The tool and invariant layers are the integration points for a real system.
-- The ticket-mode subset is small (12 tasks), because most airline tasks depend on conversation.
-- Ticket mode drops the conversational half of τ²-bench. Tickets needing clarification are expected to escalate, not to be answered.
-- Agreement across providers reduces but does not remove correlated errors; the invariants are the second line of defence. Free-tier models are weaker than frontier models, and rate limits make full evaluation runs slow.
-- The precedent memory is lexical (BM25), not semantic.
+- The airline is tau2-bench's simulated airline, not a live reservation system.
+- The ticket-mode benchmark subset is small (12 tasks).
+- Free-tier models are weaker than frontier models, and rate limits make evaluation slow.
+- Traveller sign-in by email suits a demo; production would add a one-time code.
 
-## Credits and third-party disclosure
+## Credits
 
-- **[τ²-bench](https://github.com/sierra-research/tau2-bench)** (Sierra Research, MIT licence):
-  - the airline database, tasks, policy and train/test split in [data/airline/](data/airline/), with the licence included;
-  - our tools re-implement its airline semantics. Deliberate differences: cancellation refuses an already-cancelled reservation; one-stop search zero-pads the next-day date;
-  - the resolvers' condensed ticket-mode policy is a rewrite of its `policy.md`.
-- **Models,** used through free tiers: Groq (OpenAI gpt-oss-120b, Alibaba Qwen 3.8 27B), OpenRouter (NVIDIA Nemotron 3.5 Super), optionally Google Gemini.
-- **Starter template:** the frontend was scaffolded with Vercel's official `create-next-app`. Only its configuration files remain; all pages and components were written for this project.
-- **Libraries** (open source):
-  - backend: FastAPI, Uvicorn, SQLAlchemy, aiosqlite, asyncpg, httpx, pydantic, python-dotenv, pytest;
-  - frontend: Next.js, React, Tailwind CSS, Motion, clsx.
-- **Fonts:** Inter and JetBrains Mono (SIL Open Font License), served through `next/font`.
-- **Infrastructure:** Docker base images `node:22-alpine` and `python:3.13-slim`, hosted on Render (free tier) with Neon Postgres (free tier).
-- **Original work:** all application code, agent and orchestration logic, prompts, tests, the benchmark harness and the UI were written during the hackathon submission window (December 2026).
+- tau2-bench (Sierra Research, MIT licence): airline database, tasks and policy, in `data/airline/` with its licence.
+- Models through free tiers: Groq (gpt-oss-120b, Qwen), OpenRouter (Nemotron), Google Gemini.
+- Libraries: FastAPI, Uvicorn, SQLAlchemy, aiosqlite, asyncpg, httpx, pydantic, python-dotenv, pytest, Next.js, React, Tailwind CSS, Motion, clsx. Fonts: Inter, JetBrains Mono (SIL OFL).
+- The frontend was started from `create-next-app`. All application code, agent logic, prompts and tests were written during the hackathon window (December 2026).
